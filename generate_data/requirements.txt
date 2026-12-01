@@ -1,0 +1,10 @@
+# Python 3.11+ (3.12 recommended).
+# On recent macOS, SciPy older than 1.17 fails to import (scipy/scipy#25635);
+# SciPy 1.17+ needs Python 3.11+.
+numpy>=1.26.4
+scipy>=1.17; sys_platform == "darwin"
+scipy>=1.8; sys_platform != "darwin"
+matplotlib>=3.5
+pillow>=9.0
+# optional, for facesim.datasets:
+# torch>=2.0

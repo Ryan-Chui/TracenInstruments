@@ -1,0 +1,2 @@
+# The dashboard runs in the project's single environment.
+# Install it from the project folder (one level up):  pip install -r requirements.txt

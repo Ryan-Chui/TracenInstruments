@@ -1,0 +1,33 @@
+Model runs/edgeconv/model.pt: {'encoder': 'edgeconv', 'emb_dim': 128, 'k': 16}, 1024 points, epoch 42
+Cache data/synth_v1/cache_4096.npz, 4 views per scan, 5 enrollment scans per person
+
+== Thresholds, chosen on 54 validation people ==
+match threshold 0.7122: accepts 0.01% of 42,930 val impostor attempts (at most 4 of them)
+liveness threshold 0.5000: rejects 108 of 108 val spoofs, 0% of val live scans
+
+== 1:1 verification, 56 test people (840 genuine, 46,200 impostor attempts) ==
+at the val threshold:  FAR 0.026% (12 false accepts)   FRR 2.14%
+EER 1.55%  (threshold 0.462)
+TAR at FAR 0.01: 98.1%  (threshold 0.496, measured on test itself)
+TAR at FAR 0.001: 97.9%  (threshold 0.666, measured on test itself)
+TAR at FAR 0.0001: 97.9%  (threshold 0.741, measured on test itself)
+lowest genuine score -0.432, highest impostor score 0.765
+
+== Liveness, test people (112 printed-photo spoofs, 1120 live scans) ==
+APCER (spoofs passed as live)  0%
+   print_flat    0% of 57
+   print_curved  0% of 55
+BPCER (live faces rejected)    0%
+
+== 1:N identification, the full decision (liveness, then best match >= threshold) ==
+28 test people enrolled (5 scans each), 28 test people are strangers
+enrolled people, 420 new scans:
+   accepted as the right person   97.9%
+   accepted as the WRONG person   0%  (0)
+   rejected (no match / spoof)    2.14% / 0%
+strangers, 560 scans:
+   accepted as somebody (FPIR)    0%  (0)
+printed photos of enrolled people, 56 attacks:
+   accepted                       0%  (0)
+   (FPIR grows with the number of people enrolled: roughly gallery size x FAR. With 28 people and FAR 0.0001: ~0.28%)
+rank-1 (best match is the right person, ignoring the threshold): 98.6%

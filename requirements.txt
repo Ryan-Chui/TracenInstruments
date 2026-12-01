@@ -1,1 +1,22 @@
-opencv-contrib-python>=5
+# One environment for the whole project: Python 3.12 (3.11+ works).
+# From this folder:
+#   python3.12 -m venv .venv
+#   source .venv/bin/activate        (Windows: .venv\Scripts\activate)
+#   pip install -r requirements.txt
+
+# numbers, plots, images
+numpy>=1.26.4
+scipy>=1.17                      # older SciPy fails to import on recent macOS (scipy/scipy#25635)
+matplotlib>=3.8
+pillow>=9.0
+
+# camera, calibration, structured-light scanning
+opencv-contrib-python>=4.8,<5    # scanning/ calibrates with the cv2.aruco ChArUco functions (checked on 4.14)
+pyobjc-framework-Cocoa; sys_platform == "darwin"   # projector window on macOS
+-e ./scanning                    # the `scanner` package, importable from anywhere
+
+# face recognition (generate_data/faceid)
+torch>=2.2
+
+# dashboard
+flask>=3.0
