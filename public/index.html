@@ -713,7 +713,7 @@
                 Start Scan
             </button>
 
-            <a href="/users" id="adjustUsersButton" class="action-button">
+            <a href="/login" id="adjustUsersButton" class="action-button">
                 Adjust Verified Users
             </a>
             <button id="testScannerButton" class="action-button" type="button">
@@ -724,16 +724,6 @@
                 <span>Viewport Settings</span>
                 <span id="settingsArrow" aria-hidden="true">⌄</span>
             </button>
-
-            <!-- <div id="adjustUsers" class="modal-options" hidden>
-                <div class="modal-header">
-                    <h5>Adjust Verified Users</h5> 
-                    <button type="button" id="closeAdjustUsers" class="close-settings">
-                        &times;
-                    </button>
-                </div>
-                <p class="centered">to be done...</p>
-            </div> -->
 
             <div id="settingsOptions" class="modal-options" hidden>
                 <div class="modal-header">
@@ -1052,20 +1042,6 @@ beginButton.addEventListener("click", async () => {
                 settingsOptions.hidden = true;
             }, 200);
         });
-
-        // adjustUsersButton.addEventListener("click", () => {
-        //     adjustUsers.hidden = false;
-        //     requestAnimationFrame(() => {
-        //         adjustUsers.classList.add("show");
-        //     });
-        // });
-
-        // closeAdjustUsers.addEventListener("click", () => {
-        //     adjustUsers.classList.remove("show");
-        //     setTimeout(() => {
-        //         adjustUsers.hidden = true;
-        //     }, 200);
-        // });
 
         /* Point Size live value */
         if (pointSizeSlider && pointSizeValue) {
