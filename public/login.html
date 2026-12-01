@@ -1,0 +1,105 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Admin Login</title>
+
+    <link rel="stylesheet"
+          href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css">
+
+    <link rel="stylesheet" href="custom.css">
+</head>
+
+<body>
+
+<div class="container py-5">
+    <div class="row justify-content-center">
+        <div class="col-md-5">
+
+            <div class="card shadow-sm">
+                <div class="card-body p-4">
+
+                    <h2 class="text-center mb-2">Admin Login</h2>
+
+                    <p class="text-center text-muted mb-4">
+                        Authorized administrators only
+                    </p>
+
+                    <form id="loginForm">
+
+                        <div class="form-group">
+                            <label>Username</label>
+                            <input
+                                id="username"
+                                class="form-control"
+                                autocomplete="username"
+                                required
+                            >
+                        </div>
+
+                        <div class="form-group">
+                            <label>Password</label>
+                            <input
+                                id="password"
+                                type="password"
+                                class="form-control"
+                                autocomplete="current-password"
+                                required
+                            >
+                        </div>
+
+                        <p id="message" class="text-danger"
+                           role="alert"></p>
+
+                        <button type="submit"
+                                class="btn btn-primary btn-block">
+                            Sign In
+                        </button>
+
+                    </form>
+
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<script>
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+
+    const message = document.getElementById("message");
+    message.textContent = "";
+
+    try {
+        const response = await fetch("/api/login", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                username: document.getElementById("username").value,
+                password: document.getElementById("password").value
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.error || "Login failed.");
+        }
+
+        window.location.href = "/admin";
+
+    } catch (err) {
+        message.textContent = err.message;
+    }
+});
+</script>
+
+</body>
+</html>
