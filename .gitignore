@@ -1,5 +1,9 @@
-__pycache__/
-*.py[cod]
 .venv/
-venv/
-models/
+__pycache__/
+.vscode/
+*.py[cod]
+*.egg-info/
+.DS_Store
+# biometric, synthetic, and scanner data stays local
+data/
+images/

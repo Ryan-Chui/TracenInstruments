@@ -1,0 +1,26 @@
+Thresholds: match 0.796, liveness 0.500
+
+  enroll person_21: skipped scan 4, it doesn't match the person's other scans
+enrolled person_21 from 4 scans
+enrolled person_22 from 5 scans
+enrolled person_36 from 5 scans
+  enroll person_42: skipped scan 3, it doesn't match the person's other scans
+enrolled person_42 from 4 scans
+enrolled person_62 from 5 scans
+
+identify: a new scan of each enrolled person (expect accept, right name)
+  person_21   -> accept          person_21              score 0.986  live 1.000
+  person_22   -> accept          person_22              score 0.950  live 1.000
+  person_36   -> accept          person_36              score 0.945  live 1.000
+  person_42   -> reject_unknown  (closest: person_42)   score 0.736  live 1.000
+  person_62   -> accept          person_62              score 0.949  live 1.000
+identify: people who were never enrolled (expect reject_unknown)
+  person_70   -> reject_unknown  (closest: person_21)   score 0.594  live 1.000
+  person_82   -> reject_unknown  (closest: person_21)   score 0.214  live 1.000
+  person_84   -> reject_unknown  (closest: person_42)   score 0.492  live 1.000
+identify: printed photos of enrolled people (expect reject_spoof or reject_unknown)
+  photo of person_21   -> reject_spoof    (closest: person_22)   score 0.101  live 0.000
+  photo of person_22   -> reject_spoof    (closest: person_22)   score 0.351  live 0.000
+  photo of person_36   -> reject_spoof    (closest: person_36)   score 0.195  live 0.000
+verify: a stranger claiming to be an enrolled person (expect reject_unknown)
+  person_70 says 'I am person_21' -> reject_unknown  (closest: person_21)   score 0.556  live 1.000

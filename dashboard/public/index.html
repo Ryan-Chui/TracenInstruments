@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="ie=edge">
+    <bettercampus-components style="opacity: 1; transition: opacity 200ms cubic-bezier(0.4, 0, 0.2, 1);"></bettercampus-components>
+    <title>TI Authenticator</title>
+
+    <!-- JQuery -->
+    <script src="https://code.jquery.com/jquery-3.4.1.min.js"></script>
+
+    <!-- Bootstrap 4.4.1 -->
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css">
+    <link rel="stylesheet" href="custom.css">
+    <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/js/bootstrap.min.js"></script>
+
+    <!-- Fontawesome 5.11.2 -->
+    <link rel="stylesheet" href="https://use.fontawesome.com/releases/v5.11.2/css/all.css">
+
+
+     <style>
+        
+        * {
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            margin: 0;
+            min-height: 100%;
+            font-family: Arial, Helvetica, sans-serif;
+            color: var(--text);
+            zoom: 80%;
+        }
+
+        body {
+            background: var(--bg);
+            transition: background-color 0.2s, color 0.2s;
+
+        }
+
+        .app-layout {
+            display: flex;
+            min-height: 100vh;
+        }
+
+        /* Left sidebar */
+        .sidebar {
+            flex: 0 0 450px;
+            width: 450px;
+            min-height: 100vh;
+            padding: 40px 46px;
+            background: var(--surface);
+            box-shadow: 5px 0 12px rgba(0, 0, 0, 0.06);
+            z-index: 1;
+            position: relative;
+            overflow: visible;
+        }
+
+        .modal-options {
+            position: absolute;
+            top: 50%;
+            left: 10%;
+            right: 10px;
+            width: auto;
+            max-height: 80%;
+            overflow-y: auto;
+            border-radius: 12px;
+            padding: 20px;
+            background: var(--surface-2);
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+            z-index: 1000;
+
+            opacity: 0;
+            visibility: hidden;
+            scale: 0.95;
+            transition:
+                opacity 0.2s ease,
+                scale 0.2s ease,
+                visibility 0.2s ease;
+        }
+
+        .modal-options.show {
+            opacity: 1;
+            visibility: visible;
+            scale:1;
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 10px;
+        }
+
+        .close-settings {
+            background: transparent;
+            border: none;
+            font-size: 25px;
+            cursor: pointer;
+            line-height: 1;
+            color: var(--text)
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            text-decoration: none;
+            color: var(--text);
+            white-space: nowrap;
+        }
+
+        .brand img {
+            width: 70px;
+            height: auto;
+        }
+
+        .brand span {
+            font-size: 29px;
+            font-weight: 600;
+            letter-spacing: -0.7px;
+        }
+
+        .sidebar-actions {
+            display: flex;
+            flex-direction: column;
+            gap: 21px;
+            margin-top: 126px;
+        }
+
+        /* Add inside each theme block, next to --bg, --text, etc. */
+        :root,
+        [data-theme="light"] { --accent: #02a332; --btn-bg: #ffffff; }
+
+        [data-theme="dark"]  { --accent: #0dd92f; --btn-bg: #14181f; }
+
+        [data-theme="gray"]  { --accent: #0c820e; --btn-bg: #c4c8ce; }
+
+        .action-button {
+            position: relative;
+            isolation: isolate;
+            width: 100%;
+            min-height: 84px;
+            padding: 18px 28px;
+            border: none;
+            background: var(--accent);              /* this shows as the "border" */
+            color: var(--text);
+            font-family: "Orbitron", "Segoe UI", sans-serif;
+            font-size: 20px;
+            font-weight: 600;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            text-align: left;
+            cursor: pointer;
+            clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px,
+                            100% 100%, 22px 100%, 0 calc(100% - 22px));
+            transition: color 0.2s ease;
+            display: flex;
+            align-items: center;
+            text-decoration: none;
+        }
+
+        /* Inner panel, inset 2px so the accent shows around the edge */
+        .action-button::before {
+            content: "";
+            position: absolute;
+            inset: 2px;
+            z-index: -1;
+            background: var(--btn-bg);
+            clip-path: polygon(0 0, calc(100% - 21px) 0, 100% 21px,
+                            100% 100%, 21px 100%, 0 calc(100% - 21px));
+            transition: background 0.2s ease;
+        }
+
+        .action-button:hover {
+            color: var(--btn-bg);
+            text-decoration: none;
+        }
+
+        .action-button:hover::before {
+            background: var(--accent);
+        }
+
+        .action-button:focus-visible {
+            outline: 3px solid var(--accent);
+            outline-offset: 3px;
+        }
+
+        .action-button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .settings-button {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .settings-button span:last-child {
+            font-size: 22px;
+        }
+        
+        /* Expand/collapse settings */
+        .modal-options[hidden] {
+            display: none !important;
+        }
+
+        .modal-options:not([hidden]) {
+            display: block;
+        }
+
+        /* Point Size layout */
+        .point-size-section {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 12px 0;
+        }
+
+        .point-size-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 10px;
+        }
+
+        .point-size-header label {
+            margin: 0;
+            font-weight: 600;
+        }
+
+        #pointSizeValue {
+            min-width: 2.5em;
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .point-size-slider {
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+        }
+
+        .point-size-slider .form-range {
+            display: block;
+            width: 100%;
+            max-width: 100%;
+            margin: 0;
+        }
+
+        .slider-markers {
+            display: flex;
+            justify-content: space-between;
+            width: 100%;
+            margin-top: 6px;
+            color: var(--muted);
+            font-size: 0.8rem;
+        }
+
+        .point-slider {
+            width: 100%;
+            min-width: 0;
+            padding: 0 8px;
+            box-sizing: border-box;
+        }
+
+        .point-slider .form-range {
+            display: block;
+            width: 100%;
+            max-width: 100%;
+            margin: 0;
+        }
+
+        .slider-labels {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            width: 100%;
+            margin-top: 6px;
+            color: var(--muted);
+            font-size: 0.8rem;
+        }
+
+        .slider-labels span:first-child {
+            text-align: left;
+        }
+
+        .slider-labels span:nth-child(2) {
+            text-align: center;
+        }
+
+        .slider-labels span:last-child {
+            text-align: right;
+        }
+
+        #pointSizeValue {
+            font-weight: 600;
+            margin-left: 4px;
+        }
+
+        .modal-options label {
+            display: block;
+            margin: 8px 0;
+        }
+
+        .modal-options .mesh-color-control {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin: 12px 0;
+        }
+
+        .mesh-color-control label {
+            margin: 0;
+        }
+
+        .mesh-color-control input[type="color"] {
+            width: 48px;
+            height: 34px;
+            padding: 2px;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            background: var(--surface);
+            cursor: pointer;
+        }
+
+        .mesh-row-control {
+            margin: 12px 0;
+        }
+
+        .modal-options .mesh-row-control label {
+            margin: 0 0 6px;
+        }
+
+        .mesh-row-control input {
+            max-width: 100%;
+        }
+
+        .verification {
+            margin-top: 88px;
+        }
+
+        .verification h2 {
+            margin: 0 0 14px;
+            font-size: 30px;
+            font-weight: 600;
+        }
+
+        #verificationResult {
+            color: var(--muted);
+            font-size: 16px;
+            white-space: pre-line;
+        }
+
+        #verificationResult[data-decision="accept"] {
+            color: var(--accent);
+            font-weight: 600;
+        }
+
+        #verificationResult[data-decision^="reject"] {
+            color: #b42318;
+            font-weight: 600;
+        }
+
+        [data-theme="dark"] #verificationResult[data-decision^="reject"] {
+            color: #ff8c82;
+        }
+
+        /* Main content */
+        .main-content {
+            flex: 1;
+            min-width: 0;
+            padding: 62px 45px 50px;
+        }
+
+        .intro h1 {
+            margin: 0 0 17px;
+            font-size: 32px;
+            font-weight: 600;
+        }
+
+        .intro p {
+            margin: 0;
+            color: var(--muted);
+            font-size: 17px;
+            line-height: 1.6;
+        }
+
+        .scan-card {
+            width: 100%;
+            max-width: 900px;
+            height: 737px;
+            margin: 73px auto 0;
+            padding: 25px 26px;
+            overflow: hidden;
+            border-radius: 9px;
+            background: var(--surface);
+        }
+
+        .scan-card h2 {
+            margin: 0;
+            color: var(--muted);
+            font-size: 17px;
+            font-weight: 500;
+        }
+
+        .point-cloud-card {
+            width: 100%;
+            max-width: 900px;
+            margin: 32px auto 0;
+            padding: 25px 26px;
+            border-radius: 9px;
+            background: var(--surface);
+        }
+
+        .point-cloud-card h2 {
+            margin: 0;
+            color: var(--muted);
+            font-size: 17px;
+            font-weight: 500;
+        }
+
+        .point-cloud-description,
+        #pointCloudStatus,
+        #pointCloudError {
+            color: var(--muted);
+            font-size: 14px;
+        }
+
+        .point-cloud-viewport {
+            position: relative;
+            height: 440px;
+            margin-top: 16px;
+            overflow: hidden;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--surface-2);
+        }
+
+        #pointCloudCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            touch-action: none;
+            cursor: grab;
+        }
+
+        #pointCloudCanvas:active {
+            cursor: grabbing;
+        }
+
+        .point-cloud-empty {
+            position: absolute;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            padding: 20px;
+            color: var(--muted);
+            text-align: center;
+            pointer-events: none;
+        }
+
+        /* display: grid above would otherwise keep it visible over the points */
+        .point-cloud-empty[hidden] {
+            display: none;
+        }
+
+        .point-cloud-controls {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+            margin-top: 16px;
+        }
+
+        .point-cloud-controls button,
+        .point-cloud-controls .file-upload {
+            min-height: 42px;
+            padding: 9px 12px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--surface-2);
+            color: var(--text);
+            font: inherit;
+            text-align: center;
+            cursor: pointer;
+        }
+
+        .point-cloud-controls button:hover,
+        .point-cloud-controls .file-upload:hover {
+            filter: brightness(0.96);
+        }
+
+        .point-cloud-controls .file-upload input {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            clip-path: inset(50%);
+        }
+
+        .point-cloud-controls .file-upload:focus-within {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        .point-cloud-entry {
+            grid-column: 1 / -1;
+            display: grid;
+            gap: 8px;
+        }
+
+        .point-cloud-entry label {
+            font-weight: 600;
+        }
+
+        #pointCloudInput {
+            width: 100%;
+            min-height: 110px;
+            padding: 10px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--surface-2);
+            color: var(--text);
+            font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            resize: vertical;
+        }
+
+        .point-cloud-entry button {
+            justify-self: start;
+            min-width: 140px;
+        }
+
+        #pointCloudStatus,
+        #pointCloudError {
+            margin: 12px 0 0;
+            white-space: pre-line;
+        }
+
+        #pointCloudError {
+            color: #b42318;
+        }
+
+        [data-theme="dark"] #pointCloudError {
+            color: #ff8c82;
+        }
+
+        .video-container {
+            position: relative;
+            width: 100%;
+            height: calc(100% - 35px);
+            margin-top: 15px;
+            overflow: hidden;
+            background: var(--surface);
+            border: 0;
+            border-radius: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #cameraFeed {
+            display: none;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            background: var(--surface);
+        }
+
+        .scan-controls {
+            display: flex;
+            justify-content: flex-start;
+            gap: 12px;
+            margin-top: 18px;
+        }
+
+        .scan-controls button {
+            padding: 10px 18px;
+            border: 0;
+            border-radius: 6px;
+            background: #45d855;
+            color: #fff;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        #stopButton {
+            background: #444;
+        }
+
+        #status {
+            min-height: 24px;
+            margin-top: 12px;
+            color: var(--muted);
+            font-size: 14px;
+        }
+
+        .privacy {
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        /* Smaller screens */
+        @media (max-width: 1100px) {
+            .sidebar {
+                flex-basis: 320px;
+                width: 320px;
+                padding: 30px 25px;
+            }
+
+            .brand img {
+                width: 55px;
+            }
+
+            .brand span {
+                font-size: 22px;
+            }
+
+            .action-button {
+                min-height: 68px;
+                font-size: 18px;
+            }
+
+            .main-content {
+                padding: 40px 28px;
+            }
+
+            .scan-card {
+                height: min(68vw, 700px);
+                min-height: 450px;
+                margin-top: 45px;
+            }
+
+            .verification h2 {
+                font-size: 24px;
+            }
+        }
+
+        @media (max-width: 700px) {
+            .app-layout {
+                flex-direction: column;
+            }
+
+            .sidebar {
+                width: 100%;
+                min-height: auto;
+                flex-basis: auto;
+                padding: 22px;
+            }
+
+            .brand span {
+                font-size: 24px;
+            }
+
+            .sidebar-actions {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 10px;
+                margin-top: 25px;
+            }
+
+            .action-button {
+                min-height: 60px;
+                padding: 12px;
+                font-size: 15px;
+            }
+
+            .verification {
+                margin-top: 25px;
+            }
+
+            .main-content {
+                padding: 30px 18px;
+            }
+
+            .intro h1 {
+                font-size: 28px;
+            }
+
+            .intro p {
+                font-size: 15px;
+            }
+
+            .scan-card {
+                height: 65vh;
+                min-height: 360px;
+                margin-top: 30px;
+                padding: 18px;
+            }
+
+            .point-cloud-card {
+                margin-top: 24px;
+                padding: 18px;
+            }
+
+            .point-cloud-viewport {
+                height: 55vh;
+                min-height: 300px;
+            }
+
+            .point-cloud-controls {
+                grid-template-columns: 1fr;
+            }
+
+            .point-cloud-entry {
+                grid-column: auto;
+            }
+        }
+
+     </style>
+</head>
+<body>
+
+    
+<div class="app-layout">
+
+    <aside class="sidebar">
+        <a href="/" class="brand">
+            <img
+                src="TracenInstrumentsLogo.png"
+                alt="Tracen Instruments logo"
+            >
+            <span>Tracen Instruments</span>
+        </a>
+        <div class="sidebar-actions">
+            <button id="beginButton" class="action-button" type="button">
+                Start Scan
+            </button>
+
+            <a href="/users" id="adjustUsersButton" class="action-button">
+                Adjust Verified Users
+            </a>
+            <button id="testScannerButton" class="action-button" type="button">
+                Test Facial Scanner
+            </button>
+
+            <button id="settingsButton" class="action-button settings-button" type="button">
+                <span>Viewport Settings</span>
+                <span id="settingsArrow" aria-hidden="true">⌄</span>
+            </button>
+
+            <!-- <div id="adjustUsers" class="modal-options" hidden>
+                <div class="modal-header">
+                    <h5>Adjust Verified Users</h5> 
+                    <button type="button" id="closeAdjustUsers" class="close-settings">
+                        &times;
+                    </button>
+                </div>
+                <p class="centered">to be done...</p>
+            </div> -->
+
+            <div id="settingsOptions" class="modal-options" hidden>
+                <div class="modal-header">
+                    <h5>Viewport Settings</h5> 
+                    <button type="button" id="closeSettings" class="close-settings">
+                        &times;
+                    </button>
+                </div>
+                <h6 class="centered">Color Options: </h6>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="colorRadio" id="colorLight" value="light">
+                    <label class="form-check-label" for="colorLight">Light</label>
+                    </div>
+                    <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="colorRadio" id="colorDark" value="dark">
+                    <label class="form-check-label" for="colorDark">Dark</label>
+                    </div>
+                    <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="colorRadio" id="colorGray" value="gray">
+                    <label class="form-check-label" for="colorGray">Gray</label>
+                </div>
+                <div class="point-size-section">
+                    <div class="point-size-header">
+                        <label for="customRange">Point Size</label>
+                        <span id="pointSizeValue" aria-live="polite">15</span>
+                    </div>
+
+                    <div class="point-size-slider">
+                        <input
+                            type="range"
+                            class="form-range"
+                            min="0"
+                            max="30"
+                            step="1"
+                            value="15"
+                            id="customRange"
+                        >
+
+                        <div class="slider-markers">
+                            <span>0</span>
+                            <span>15</span>
+                            <span>30</span>
+                        </div>
+                    </div>
+                </div>
+                <h6 class="centered">Mesh Shape: </h6>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="meshRadio" id="meshNone" value="none" checked>
+                    <label class="form-check-label" for="meshNone">None</label>
+                </div>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="meshRadio" id="meshTriangle" value="triangle">
+                    <label class="form-check-label" for="meshTriangle">Triangle</label>
+                </div>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="meshRadio" id="meshSquare" value="square">
+                    <label class="form-check-label" for="meshSquare">Square</label>
+                </div>
+                <div class="mesh-row-control">
+                    <label for="meshRowWidth">Points per row (optional)</label>
+                    <input class="form-control" type="number" id="meshRowWidth" min="2" step="1" placeholder="Auto-detect">
+                </div>
+                <div class="mesh-color-control">
+                    <label for="meshColor">Mesh Color</label>
+                    <input type="color" id="meshColor" value="#d946ef">
+                </div>
+                <h6 class="centered">Toggle Zoom: </h6>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="zoomRadio" id="zoomOn" value="on" checked>
+                    <label class="form-check-label" for="zoomOn">On</label>
+                </div>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="radio" name="zoomRadio" id="zoomOff" value="off">
+                    <label class="form-check-label" for="zoomOff">Off</label>
+                </div>
+            </div>
+        </div>
+
+        <section class="verification">
+            <h2>Verification Status:</h2>
+            <p id="verificationResult" aria-live="polite"></p>
+        </section>
+    </aside>
+
+    <main class="main-content">
+        <header class="intro">
+            <h1>Hello!</h1>
+            <p>
+                Click Start Scan to begin scanning face. Once completed,
+                a 3D Point Cloud will be created for verification purposes.
+            </p>
+        </header>
+
+        <section class="scan-card">
+            <h2>Face Scan</h2>
+                <div class="scan-controls">
+                <button id="stopButton" type="button" disabled>
+                    Stop Scan
+                </button>
+                <!-- PLACEHOLDER until the scanner code is in: filled by placeholder-scanner.js -->
+                <div id="placeholderScanner" class="placeholder-scanner" hidden></div>
+            </div>
+
+                <p id="status" role="status" aria-live="polite">
+                    Scanner ready.
+                </p>
+
+                <p class="privacy">
+                    Camera processing runs through the local Python application.
+                </p>
+            <div class="video-container">
+                <img
+                    id="cameraFeed"
+                    alt="Live face alignment camera feed"
+                >
+            </div>
+        </section>
+
+        <section class="point-cloud-card" aria-labelledby="pointCloudHeading">
+            <h2 id="pointCloudHeading">3D Point Cloud</h2>
+            <p class="point-cloud-description">
+                The viewer is ready for scanner output. A backend can call
+                <code>window.updatePointCloud(points, { pointsPerRow: N })</code> after a scan. Set Points per row in Viewport Settings for row-ordered CSV data. Load a CSV, try an example, or enter one x, y, z point per line.
+            </p>
+            <div class="point-cloud-viewport">
+                <canvas id="pointCloudCanvas" aria-label="Interactive three-dimensional point cloud"></canvas>
+                <div id="pointCloudEmpty" class="point-cloud-empty">
+                    No points yet. A completed scan can send points to this viewport.
+                </div>
+            </div>
+            <div class="point-cloud-controls">
+                <label class="file-upload">
+                    Upload .csv
+                    <input id="pointCloudFile" type="file" accept=".csv,text/csv">
+                </label>
+                <button id="pointCloudPreset" type="button">Load preset point cloud</button>
+                <button id="pointCloudRandom" type="button">Generate random points</button>
+                <div class="point-cloud-entry">
+                    <label for="pointCloudInput">Points (x, y, z per line)</label>
+                    <textarea id="pointCloudInput" spellcheck="false" placeholder="0, 0, 0&#10;1, 2, 3&#10;2, 1, 0.5"></textarea>
+                    <button id="pointCloudPlot" type="button">Plot points</button>
+                </div>
+            </div>
+            <p id="pointCloudStatus" role="status" aria-live="polite">Waiting for points.</p>
+            <p id="pointCloudError" role="alert" hidden></p>
+        </section>
+    </main>
+
+</div>
+
+
+    <script>
+        const cameraFeed = document.getElementById("cameraFeed");
+        const beginButton = document.getElementById("beginButton");
+        const stopButton = document.getElementById("stopButton");
+        const status = document.getElementById("status");
+        const verificationResult = document.getElementById("verificationResult");
+        const pointSizeSlider = document.getElementById("customRange");
+        const pointSizeValue = document.getElementById("pointSizeValue");
+        const settingsOptions = document.getElementById("settingsOptions");
+        const closeSettings = document.getElementById("closeSettings");
+        const settingsButton = document.getElementById("settingsButton");
+        const adjustUsersButton = document.getElementById("adjustUsersButton");
+
+        let scanning = false;
+        let scanRun = 0; // changes on every start/stop, so an old alignment wait quits
+
+        // Seconds the face must stay aligned before the 3D scan starts.
+        const ALIGNED_SECONDS = 1.0;
+
+        // beginButton.addEventListener("click", async () => {
+        //     if (scanning) return;
+
+        //     beginButton.disabled = true;
+        //     status.textContent = "Checking camera...";
+
+        //     try {
+        //         // Check the Flask camera backend through Node.js.
+        //         const response = await fetch("/health", {
+        //             cache: "no-store"
+        //         });
+
+        //         const result = await response.json();
+
+        //         if (!response.ok || !result.ok) {
+        //             throw new Error(
+        //                 result.error || "Camera check failed."
+        //             );
+        //         }
+
+        //         // Camera is ready; show the video feed.
+        //         scanning = true;
+
+        //         placeholder.style.display = "none";
+        //         cameraFeed.style.display = "block";
+
+        //         stopButton.disabled = false;
+        //         status.textContent = "Starting face scan...";
+
+        //         cameraFeed.src = "/video_feed?t=" + Date.now();
+
+        //     } catch (error) {
+        //         status.textContent = "Scan error: " + error.message;
+
+        //         beginButton.disabled = false;
+        //         scanning = false;
+        //     }
+        // });
+beginButton.addEventListener("click", async () => {
+    if (scanning) return;
+
+    beginButton.disabled = true;
+    status.textContent = "Checking camera...";
+    showVerification(null, ""); // the last person's result doesn't apply anymore
+
+    try {
+        const response = await fetch("/health", {
+            cache: "no-store"
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.ok) {
+            throw new Error(result.error || "Camera check failed.");
+        }
+
+
+        if (!cameraFeed) {
+            throw new Error("Camera feed element not found.");
+        }
+
+        // Camera is ready
+        scanning = true;
+
+        cameraFeed.style.display = "block";
+
+        stopButton.disabled = false;
+        status.textContent = "Starting face scan...";
+
+        cameraFeed.src = "/video_feed?t=" + Date.now();
+
+        waitForAlignment(++scanRun);
+
+    } catch (error) {
+        console.error("Scan initialization error:", error);
+
+        status.textContent = "Scan error: " + error.message;
+
+        beginButton.disabled = false;
+        scanning = false;
+    }
+});
+
+
+        cameraFeed.addEventListener("load", () => {
+            if (scanning) {
+                status.textContent =
+                    "Scan running. Follow the instructions shown on the video.";
+            }
+        });
+
+        cameraFeed.addEventListener("error", () => {
+            if (scanning) {
+                status.textContent =
+                    "Unable to display the camera feed. Check the camera and server.";
+            }
+        });
+
+        stopButton.addEventListener("click", () => stopScan());
+
+        function stopScan(message = "Scan stopped.") {
+            scanning = false;
+            scanRun++;
+
+            // Clearing the image source closes the streaming request.
+            cameraFeed.src = "";
+            cameraFeed.style.display = "none";
+
+            beginButton.disabled = false;
+            stopButton.disabled = true;
+
+            status.textContent = message;
+        }
+
+        /* 3D scan: once the face has stayed aligned, capture and verify it */
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        async function waitForAlignment(run) {
+            while (scanning && run === scanRun) {
+                try {
+                    const response = await fetch("/api/alignment", {
+                        cache: "no-store"
+                    });
+                    const alignment = await response.json();
+
+                    if (run === scanRun && alignment.aligned_for >= ALIGNED_SECONDS) {
+                        await captureScan();
+                        return;
+                    }
+                } catch (error) {
+                    console.error("Alignment check failed:", error);
+                }
+
+                await sleep(250);
+            }
+        }
+
+        async function captureScan() {
+            // Closing the feed frees the camera for the 3D scanner.
+            stopScan("Face aligned. Taking the 3D scan, hold still...");
+            beginButton.disabled = true;
+            showVerification(null, "Verifying...");
+
+            try {
+                const response = await fetch("/api/scan", { method: "POST" });
+                const result = await response.json().catch(() => ({}));
+
+                if (!response.ok || !result.ok) {
+                    throw new Error(result.error || "Scan failed.");
+                }
+
+                window.updatePointCloud(result.points);
+                showVerification(result);
+                status.textContent = "Scan complete.";
+
+            } catch (error) {
+                console.error("3D scan error:", error);
+                status.textContent = "Scan error: " + error.message;
+                showVerification(null, "");
+
+            } finally {
+                beginButton.disabled = false;
+            }
+        }
+
+        function showVerification(result, text = "") {
+            if (!result) {
+                verificationResult.textContent = text;
+                delete verificationResult.dataset.decision;
+                return;
+            }
+
+            const scores =
+                `Match ${result.score.toFixed(2)} (needs ${result.thresholds.match.toFixed(2)}), ` +
+                `liveness ${result.live.toFixed(2)}`;
+            const liveness =
+                `Liveness ${result.live.toFixed(2)} (needs ${result.thresholds.live.toFixed(2)})`;
+            const role = result.user && result.user.role ? ` (${result.user.role})` : "";
+            const lines = {
+                accept: [`Access granted: ${result.user && result.user.name}${role}`, scores],
+                reject_unknown: ["Access denied: face not recognized.", scores],
+                reject_spoof: ["Access denied: not a live face.", liveness],
+                rescan: ["Rescan: not enough of the face was captured."]
+            }[result.decision] || [`Unexpected result: ${result.decision}`];
+
+            // textContent, so names can't inject HTML.
+            verificationResult.textContent = lines.join("\n");
+            verificationResult.dataset.decision = result.decision;
+        }
+
+        window.addEventListener("beforeunload", () => {
+            cameraFeed.src = "";
+        });
+
+        // document.getElementById("adjustUsersButton").addEventListener("click", () => {
+        //     verificationResult.textContent =
+        //         "Verified-user management is not connected yet.";
+        // });
+
+        document.getElementById("testScannerButton").addEventListener("click", async () => {
+            document.getElementById("status").textContent =
+                "Testing camera connection...";
+
+            try {
+                const response = await fetch("/health", { cache: "no-store" });
+                const result = await response.json();
+
+                if (!response.ok || !result.ok) {
+                    throw new Error(result.error || "Camera check failed.");
+                }
+
+                document.getElementById("status").textContent =
+                    "Camera backend is responding.";
+            } catch (error) {
+                document.getElementById("status").textContent =
+                    "Scanner test failed: " + error.message;
+            }
+        });
+  
+        
+        /* Viewport Settings expand/collapse */
+        settingsButton.addEventListener("click", () => {
+            settingsOptions.hidden = false;
+            requestAnimationFrame(() => {
+                settingsOptions.classList.add("show");
+            });
+        });
+
+        closeSettings.addEventListener("click", () => {
+            settingsOptions.classList.remove("show");
+            setTimeout(() => {
+                settingsOptions.hidden = true;
+            }, 200);
+        });
+
+        // adjustUsersButton.addEventListener("click", () => {
+        //     adjustUsers.hidden = false;
+        //     requestAnimationFrame(() => {
+        //         adjustUsers.classList.add("show");
+        //     });
+        // });
+
+        // closeAdjustUsers.addEventListener("click", () => {
+        //     adjustUsers.classList.remove("show");
+        //     setTimeout(() => {
+        //         adjustUsers.hidden = true;
+        //     }, 200);
+        // });
+
+        /* Point Size live value */
+        if (pointSizeSlider && pointSizeValue) {
+            const updatePointSize = () => {
+                pointSizeValue.textContent = pointSizeSlider.value;
+            };
+
+            pointSizeSlider.addEventListener("input", updatePointSize);
+            updatePointSize();
+        }
+        const root = document.documentElement;
+        const radios = document.querySelectorAll('input[name="colorRadio"]');
+
+        function setTheme(theme) {
+            root.setAttribute("data-theme", theme);
+            try { localStorage.setItem("theme", theme); } catch (e) {}
+        }
+
+        radios.forEach((radio) => {
+            radio.addEventListener("change", () => setTheme(radio.value));
+        });
+
+        // On load: restore saved theme and check the matching radio
+        let saved = null;
+        try { saved = localStorage.getItem("theme"); } catch (e) {}
+        const initial = saved || "light";
+        setTheme(initial);
+        const match = document.querySelector(`input[name="colorRadio"][value="${initial}"]`);
+        if (match) match.checked = true;
+
+    </script>
+    <script src="point-cloud.js"></script>
+    <script src="placeholder-scanner.js"></script>
+</body>
+</html>

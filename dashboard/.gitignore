@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+models/
+node_modules/
+# SQLite database and saved face scans: biometric data, never commit
+data/
