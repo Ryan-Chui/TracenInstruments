@@ -10,7 +10,7 @@ from the project folder:
 
 ```bash
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-python dashboard/app.py
+python dashboard/app.py          # add --scanner simulated or --scanner placeholder to run without the rig
 ```
 
 Open http://127.0.0.1:3000. Flask serves the pages in `public/`, the camera
@@ -64,25 +64,36 @@ By default `app.py` looks for `../generate_data`, with the `faceid` and
 |---|---|---|
 | `FACEID_CODE` | `../generate_data` | folder with the `faceid` and `facesim` packages |
 | `FACEID_RUN` | `FACEID_CODE/runs/edgeconv` | trained run: `model.pt` and `thresholds.json` |
-| `PLACEHOLDER_DATA` | `FACEID_CODE/data/synth_v1` | synthetic scans for the placeholder scanner |
-| `TRACEN_DATA` | `dashboard/data` | SQLite database and saved scans |
+| `PLACEHOLDER_DATA` | `FACEID_CODE/data/synth_v1` | scans for the placeholder scanner; real `.ply` captures imported with `faceid.import_scans --everyone test` work too |
+| `TRACEN_DATA` | `dashboard/data` | SQLite database, saved scans, and the last capture |
+| `TRACEN_SCANNER` | `color_stripes` | default for `--scanner` |
+| `SCANNER_ARGS` | (none) | extra options for the color-stripe harness |
 
-### Placeholder scanner
+### Scanner
 
-The structured-light scanner isn't connected yet. Until it is,
-`capture.capture_cloud()` returns synthetic scans of test-split people that
-the model never trained on. The "Placeholder scanner sees" menu (next to
-Stop Scan, and on the users page) picks who is in front of the scanner: a
-person, or a printed photo of them. To try it:
+`capture.py` takes the 3D scans, in one of three modes:
 
-1. On Adjust Verified Users, pick Person 1, type a name, and click Add and scan face.
-2. On the main page, keep Person 1 and click Start Scan: access granted.
-3. Pick Person 2 (not enrolled) and scan again: access denied, face not recognized.
-4. Pick Printed photo of person 1: access denied, not a live face.
+| `--scanner` | What a scan is |
+|---|---|
+| `color_stripes` (default) | The rig. Runs `scanning/structured_light_harness.py --hardware --algorithm color_stripes --auto-capture --no-preview` as its own process (macOS needs the projector and camera windows on that process's main thread), then reads the `.ply` it writes. Takes about 5 s; enrollment takes 5 scans. |
+| `simulated` | The same command with `--simulate`: a simulated projector and camera looking at a flat wall through the saved calibration. Everything runs without the rig. A wall is not a face, so it only checks the wiring. |
+| `placeholder` | Synthetic face scans of test-split people the model never trained on. A "Placeholder scanner sees" menu (next to Stop Scan, and on the users page) picks a person or a printed photo of them. |
 
-To connect the real scanner, replace `capture_cloud()` in `capture.py` (its
-docstring says what it must return) and set `PLACEHOLDER = False`; the
-menu then disappears.
+With the rig:
+
+- Connect the projector as an extended display (not mirrored).
+- The alignment feed and the scanner use the same camera, the ELP at index 1 by default (`--camera N` to change it), so "aligned" means aligned for the scanner. The feed is stopped during each scan to free the camera.
+- Extra harness options go in `SCANNER_ARGS`, for example `SCANNER_ARGS="--foreground-only --background-depth-tolerance 0.05"`.
+- The last scan's `.ply` and camera images are kept in `dashboard/data/last_capture/` for checking.
+- If a scan fails, the error appears in the dashboard status line, and the harness's full output is printed in the terminal running `app.py`.
+
+To try the placeholder:
+
+1. Start with `--scanner placeholder`.
+2. On Adjust Verified Users, pick Person 1, type a name, and click Add and scan face.
+3. On the main page, keep Person 1 and click Start Scan: access granted.
+4. Pick Person 2 (not enrolled) and scan again: access denied, face not recognized.
+5. Pick Printed photo of person 1: access denied, not a live face.
 
 ### Data
 
@@ -106,4 +117,4 @@ Flask serves these next to the pages.
 | DELETE | `/api/users/<id>` | remove a user, their template, and their scans |
 | GET | `/api/scans` | recent scans and access attempts (no points) |
 | GET | `/api/scans/<id>` | one saved scan with points for the viewer |
-| GET, POST | `/api/scanner` | placeholder scanner: who is in front of it (`{subject}`) |
+| GET, POST | `/api/scanner` | which scanner runs (`mode`); in placeholder mode, who is in front of it (`{subject}`) |

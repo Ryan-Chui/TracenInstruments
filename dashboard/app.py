@@ -1,4 +1,6 @@
 from flask import Flask, Response, jsonify, request
+import argparse
+import os
 import threading
 import time
 
@@ -14,7 +16,7 @@ import recognition
 app = Flask(__name__, static_folder="public", static_url_path="")
 HOST = "127.0.0.1"
 PORT = 3000 # not 5000: macOS uses port 5000 for AirPlay Receiver
-CAMERA_INDEX = 0
+CAMERA_INDEX = 0 # the alignment feed's camera; set from --camera in main
 NO_FACE_MESSAGE = "place your face in the box"
 ALIGNED_MESSAGE = "aligned"
 
@@ -83,7 +85,7 @@ def capture_clouds(count):
 
 def generate_frames():
     """Capture, process, and stream webcam frames."""
-    camera = cv2.VideoCapture(0)
+    camera = cv2.VideoCapture(CAMERA_INDEX)
 
     if not camera.isOpened():
         camera.release()
@@ -433,9 +435,9 @@ def get_scan(scan_id):
 
 @app.route("/api/scanner", methods=["GET", "POST"])
 def scanner_settings():
-    """PLACEHOLDER scanner: which synthetic person is in front of it."""
+    """Which scanner runs; in placeholder mode, which synthetic person is in front of it."""
     if not capture.PLACEHOLDER:
-        return jsonify({"ok": True, "placeholder": False})
+        return jsonify({"ok": True, "placeholder": False, "mode": capture.MODE})
 
     try:
         if request.method == "POST":
@@ -445,6 +447,7 @@ def scanner_settings():
         return jsonify({
             "ok": True,
             "placeholder": True,
+            "mode": capture.MODE,
             "subject": capture.get_subject(),
             "subjects": capture.subjects(),
         })
@@ -456,7 +459,35 @@ def scanner_settings():
         return api_error(str(error), 503)
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Tracen Instruments dashboard")
+    parser.add_argument(
+        "--scanner",
+        choices=capture.MODES,
+        default=os.environ.get("TRACEN_SCANNER", "color_stripes"),
+        help="color_stripes: the real rig (default); simulated: the same code "
+        "with a simulated projector and camera; placeholder: synthetic face scans",
+    )
+    parser.add_argument(
+        "--camera",
+        type=int,
+        default=None,
+        help="camera index for the alignment feed and the scanner "
+        "(default: 1, the ELP, for color_stripes; 0 otherwise)",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
+    arguments = parse_args()
+
+    # One camera for alignment and scanning, so "aligned" means aligned for the scanner.
+    if arguments.camera is None:
+        arguments.camera = 1 if arguments.scanner == "color_stripes" else 0
+    CAMERA_INDEX = arguments.camera
+    capture.configure(arguments.scanner, arguments.camera)
+    print(f"Scanner: {arguments.scanner}, camera {arguments.camera}")
+
     # Load the recognition model now, so setup problems show up here.
     try:
         recognition.load()

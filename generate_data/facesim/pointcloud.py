@@ -65,6 +65,80 @@ def write_ply(path, points, colors=None, comment=None):
             f.write(rec.tobytes())
 
 
+_PLY_TYPES = {"char": "i1", "int8": "i1", "uchar": "u1", "uint8": "u1", "short": "i2", "int16": "i2",
+              "ushort": "u2", "uint16": "u2", "int": "i4", "int32": "i4", "uint": "u4", "uint32": "u4",
+              "float": "f4", "float32": "f4", "double": "f8", "float64": "f8"}
+
+
+def read_ply(path):
+    """
+    Read the points of a PLY file: ascii, binary_little_endian or binary_big_endian,
+    as written by the scanner (scanning/scanner/utils/visualize.py), write_ply above,
+    Open3D, MeshLab or CloudCompare.
+
+    Returns (points (N,3) float32, colors (N,3) uint8 or None, header dict).
+    header: "format", "comments" (list of str), "properties" (the vertex property names).
+    Only the vertex element is read (a mesh's faces are skipped). NaN points are dropped.
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    end = data.find(b"end_header")
+    if not data.startswith(b"ply") or end < 0:
+        raise ValueError(f"{path}: not a PLY file")
+    body = data.index(b"\n", end) + 1 # first byte after the header
+    fmt, comments, elements = None, [], [] # elements: (name, count, [(property, type)]); list type = tuple
+    for line in data[:end].decode("ascii", "replace").splitlines()[1:]:
+        words = line.split()
+        if not words:
+            continue
+        if words[0] == "format":
+            fmt = words[1]
+        elif words[0] in ("comment", "obj_info"):
+            comments.append(line.strip().split(None, 1)[1] if len(words) > 1 else "")
+        elif words[0] == "element":
+            elements.append((words[1], int(words[2]), []))
+        elif words[0] == "property":
+            elements[-1][2].append((words[-1], tuple(words[2:4]) if words[1] == "list" else words[1]))
+    names = [e[0] for e in elements]
+    if "vertex" not in names:
+        raise ValueError(f"{path}: no vertex element")
+    before, (_, count, props) = elements[:names.index("vertex")], elements[names.index("vertex")]
+    prop_names = [p for p, _ in props]
+    if any(isinstance(t, tuple) for _, t in props):
+        raise ValueError(f"{path}: list properties on vertices are not supported")
+    if not {"x", "y", "z"} <= set(prop_names):
+        raise ValueError(f"{path}: vertices have no x, y, z")
+
+    if fmt == "ascii":
+        lines = data[body:].decode("ascii", "replace").splitlines()
+        skip = sum(n for _, n, _ in before) # in ascii every element instance is one line
+        values = " ".join(lines[skip:skip + count]).split()
+        table = np.asarray(values, dtype=np.float64).reshape(count, len(props))
+        col = {p: table[:, i] for i, p in enumerate(prop_names)}
+    elif fmt in ("binary_little_endian", "binary_big_endian"):
+        order = "<" if fmt == "binary_little_endian" else ">"
+        offset = body
+        for name, n, pr in before: # elements stored before the vertices (rare): skip their bytes
+            if any(isinstance(t, tuple) for _, t in pr):
+                raise ValueError(f"{path}: a '{name}' element with lists comes before the vertices")
+            offset += n * np.dtype([(p, order + _PLY_TYPES[t]) for p, t in pr]).itemsize
+        rec = np.frombuffer(data, np.dtype([(p, order + _PLY_TYPES[t]) for p, t in props]), count, offset)
+        col = {p: rec[p] for p in prop_names}
+    else:
+        raise ValueError(f"{path}: PLY format '{fmt}' not supported")
+
+    pts = np.stack([col["x"], col["y"], col["z"]], 1).astype(np.float32)
+    colors = None
+    for r, g, b in [("red", "green", "blue"), ("r", "g", "b"), ("diffuse_red", "diffuse_green", "diffuse_blue")]:
+        if {r, g, b} <= set(col):
+            c = np.stack([col[r], col[g], col[b]], 1).astype(np.float64)
+            colors = np.clip(c * (255 if c.max() <= 1.0 else 1), 0, 255).astype(np.uint8) # 0-1 floats too
+            break
+    good = np.isfinite(pts).all(1)
+    header = {"format": fmt, "comments": comments, "properties": prop_names}
+    return pts[good], (colors[good] if colors is not None else None), header
+
+
 def read_pcd_header(path) -> dict:
     """
     Parse only the header of a PCD file (fast; gives POINTS/WIDTH/FIELDS...).
@@ -180,6 +254,71 @@ def load_scan(path) -> dict:
     if "meta" in d:
         d["meta"] = json.loads(str(d["meta"]))
     return d
+
+
+def load_cloud(path, units="auto", frame="auto", return_info=False):
+    """
+    Any scan file -> (N,3) float32 in METERS, CAMERA frame (x right, y down, z away
+    from the camera): what preprocess_face, faceid and the dashboard expect.
+
+        .ply  the scanner's cloud.ply, write_ply above, Open3D, MeshLab, ...
+        .pcd  PCL / FR3DK
+        .npz  a facesim scan (its "points")
+        .npy  an (N,3) or (3,N) array, like the scanner's pts_3d.npy
+
+    units: 'm', 'mm', or 'auto'. The rig scans faces 0.3-1.5 m away, so a median
+           distance from the origin above 10 can only be millimeters.
+    frame: 'camera', 'viewer', or 'auto'. 'viewer' = x right, y up, z toward you
+           (write_ply exports from facesim, most 3D viewers); it is turned back
+           180 degrees about x. 'auto': a header comment saying "viewer frame" means
+           viewer; otherwise the scanner's camera sits at the origin looking along +z,
+           so a scan in front of it has median z > 0, and median z < 0 means viewer.
+           Clouds that were re-centered (median z ~ 0) can't be told apart this way:
+           pass frame yourself for those.
+    Returns points [, info dict: "units" and "frame" as found, "colors" (N,3) uint8 or None].
+    """
+    path = Path(path)
+    ext, comments, colors = path.suffix.lower(), [], None
+    if ext == ".ply":
+        pts, colors, hdr = read_ply(path)
+        comments = hdr["comments"]
+    elif ext == ".pcd":
+        pts, colors, _ = read_pcd(path)
+    elif ext == ".npz":
+        pts = load_scan(path)["points"]
+    elif ext == ".npy":
+        pts = np.load(path, allow_pickle=False)
+        if pts.ndim == 2 and pts.shape[0] == 3 and pts.shape[1] != 3:
+            pts = pts.T # the scanner saves (3, N)
+    else:
+        raise ValueError(f"{path}: unknown point cloud type '{ext}' (use .ply, .pcd, .npz or .npy)")
+    pts = np.asarray(pts, np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError(f"{path}: expected (N, 3) points, got {pts.shape}")
+    good = np.isfinite(pts).all(1)
+    pts = pts[good]
+    if colors is not None:
+        colors = colors[good] if len(colors) == len(good) else None
+    if len(pts) == 0:
+        raise ValueError(f"{path}: no points")
+
+    if units == "auto":
+        units = "mm" if np.median(np.linalg.norm(pts, axis=1)) > 10 else "m"
+    if units not in ("m", "mm"):
+        raise ValueError(f"units must be 'm', 'mm' or 'auto', not {units!r}")
+    if units == "mm":
+        pts = pts / 1000
+    if frame == "auto":
+        said_viewer = any("viewer frame" in c.lower() for c in comments)
+        frame = "viewer" if said_viewer or np.median(pts[:, 2]) < 0 else "camera"
+    if frame not in ("camera", "viewer"):
+        raise ValueError(f"frame must be 'camera', 'viewer' or 'auto', not {frame!r}")
+    if frame == "viewer":
+        pts = to_viewer_frame(pts) # the 180-degree turn about x is its own inverse
+    pts = pts.astype(np.float32)
+    if return_info:
+        return pts, {"units": units, "frame": frame, "colors": colors}
+    return pts
 
 
 # Preprocessing

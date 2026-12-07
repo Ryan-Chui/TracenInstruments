@@ -80,7 +80,7 @@ body {
   color: var(--muted) !important;
 }
 
-/* PLACEHOLDER scanner picker (remove with placeholder-scanner.js) */
+/* Placeholder scanner picker (placeholder-scanner.js, --scanner placeholder only) */
 .placeholder-scanner {
   display: flex;
   align-items: center;

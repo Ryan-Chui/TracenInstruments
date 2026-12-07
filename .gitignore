@@ -7,3 +7,7 @@ __pycache__/
 # biometric, synthetic, and scanner data stays local
 data/
 images/
+# except the rig calibration, which every scan needs (a few small .npy files)
+!scanning/data/
+scanning/data/*
+!scanning/data/calib_results/

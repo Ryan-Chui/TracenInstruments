@@ -1,7 +1,6 @@
-// PLACEHOLDER scanner picker. Until the scanner code is in, the backend returns
-// synthetic scans; this picks whose (a live person or a printed photo of them).
-// It stays hidden when /api/scanner reports a real scanner. Remove this file,
-// its <script> tags, and the #placeholderScanner divs once the scanner is wired up.
+// Placeholder scanner picker. With `python dashboard/app.py --scanner placeholder`
+// the backend returns synthetic scans; this picks whose (a live person or a
+// printed photo of them). It stays hidden with the real (or simulated) scanner.
 (() => {
     "use strict";
 
