@@ -7,6 +7,8 @@ triangulation still requires camera-projector calibration.
 """
 
 import argparse
+import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -61,6 +63,33 @@ def _april_tag_dictionary():
     return cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
 
 
+def _april_tag_detector():
+    return cv2.aruco.ArucoDetector(
+        _april_tag_dictionary(), cv2.aruco.DetectorParameters()
+    )
+
+
+def _publish_roi_preview(frame, args):
+    preview_path = getattr(args, "roi_preview_file", None)
+    if not preview_path:
+        return
+    encoded, buffer = cv2.imencode(
+        ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75]
+    )
+    if not encoded:
+        raise RuntimeError("Could not encode the ROI camera preview.")
+
+    path = Path(preview_path)
+    temporary_path = path.with_name(path.name + ".tmp")
+    temporary_path.write_bytes(buffer.tobytes())
+    os.replace(temporary_path, path)
+
+
+def _roi_cancel_requested(args):
+    cancel_path = getattr(args, "roi_cancel_file", None)
+    return bool(cancel_path and Path(cancel_path).exists())
+
+
 def add_roi_tags(pattern, args):
     """Overlay four uniquely identified AprilTags on the projector preview."""
     image = np.ascontiguousarray(np.asarray(pattern, dtype=np.uint8)).copy()
@@ -104,20 +133,16 @@ def add_roi_tags(pattern, args):
     return image, tag_centers
 
 
-def detect_camera_roi(frame, projector_size, tag_centers):
-    """Estimate the camera ROI from the four projected AprilTag centers."""
+def detect_camera_roi(frame, projector_size, tag_centers, detector=None):
+    """Estimate the camera ROI, or return None until all four tags are visible."""
     if frame is None:
-        raise RuntimeError("Could not obtain a camera frame for automatic ROI detection.")
+        return None
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-    dictionary = _april_tag_dictionary()
-    parameters = cv2.aruco.DetectorParameters()
-    detector = cv2.aruco.ArucoDetector(dictionary, parameters)
+    if detector is None:
+        detector = _april_tag_detector()
     corners, ids, _ = detector.detectMarkers(gray)
     if ids is None:
-        raise RuntimeError(
-            "Automatic ROI detection found no AprilTags. "
-            "Ensure all four preview tags are visible."
-        )
+        return None
 
     detected = {
         int(tag_id): np.mean(marker_corners.reshape(4, 2), axis=0)
@@ -126,10 +151,7 @@ def detect_camera_roi(frame, projector_size, tag_centers):
     }
     missing = [tag_id for tag_id in APRILTAG_IDS if tag_id not in detected]
     if missing:
-        raise RuntimeError(
-            "Automatic ROI detection is missing AprilTag(s): "
-            + ", ".join(str(tag_id) for tag_id in missing)
-        )
+        return None
 
     projector_points = np.asarray(
         [tag_centers[tag_id] for tag_id in APRILTAG_IDS], dtype=np.float32
@@ -139,7 +161,7 @@ def detect_camera_roi(frame, projector_size, tag_centers):
     )
     homography, _ = cv2.findHomography(projector_points, camera_points, 0)
     if homography is None:
-        raise RuntimeError("Automatic ROI detection could not estimate the projected area.")
+        return None
 
     projector_width, projector_height = projector_size
     projector_corners = np.asarray(
@@ -157,7 +179,7 @@ def detect_camera_roi(frame, projector_size, tag_centers):
     x1, y1 = min(frame_width, x1), min(frame_height, y1)
     width, height = x1 - x0, y1 - y0
     if width <= 0 or height <= 0:
-        raise RuntimeError("Automatic ROI detection produced an invalid camera rectangle.")
+        return None
     return x0, y0, width, height
 
 
@@ -308,22 +330,23 @@ def select_camera_roi(camera, projector, pattern, args):
     image, tag_centers = add_roi_tags(pattern, args)
     projector.show(image)
 
-    frame = None
-    settle_until = time.monotonic() + args.projector_settle
-    while time.monotonic() < settle_until:
-        camera.get_frame()
-        wait_key(10)
-
-    deadline = time.monotonic() + 5.0
-    while frame is None and time.monotonic() < deadline:
-        frame = camera.get_frame()
-        if frame is not None and not args.no_preview:
-            cv2.imshow("Camera", frame)
-        wait_key(10)
-    if frame is None:
-        raise RuntimeError("Could not obtain a camera frame for ROI detection.")
-
     if args.manual_roi:
+        frame = None
+        deadline = time.monotonic() + max(5.0, args.projector_settle + 5.0)
+        settle_until = time.monotonic() + args.projector_settle
+        while frame is None and time.monotonic() < deadline:
+            if _roi_cancel_requested(args):
+                raise KeyboardInterrupt
+            candidate = camera.get_frame()
+            if candidate is not None:
+                cv2.imshow("Camera", candidate)
+                if time.monotonic() >= settle_until:
+                    frame = candidate
+            key = wait_key(10) & 0xFF
+            if key in (ord("q"), ord("Q"), 27):
+                raise KeyboardInterrupt
+        if frame is None:
+            raise RuntimeError("Could not obtain a camera frame for ROI selection.")
         print("Drag a rectangle around the scan area, then press ENTER or SPACE. "
               "Press C to cancel.")
         roi = cv2.selectROI("Camera", frame, fromCenter=False, showCrosshair=True)
@@ -333,16 +356,63 @@ def select_camera_roi(camera, projector, pattern, args):
         print(f"Selected camera ROI: x={x}, y={y}, width={width}, height={height}")
         return x, y, width, height
 
-    roi = detect_camera_roi(
-        frame,
-        (projector.width, projector.height),
-        tag_centers,
-    )
-    print(
-        "Detected camera ROI: "
-        f"x={roi[0]}, y={roi[1]}, width={roi[2]}, height={roi[3]}"
-    )
-    return roi
+    detector = _april_tag_detector()
+    settle_until = time.monotonic() + args.projector_settle
+    timeout = args.roi_timeout
+    preview_is_streamed = bool(getattr(args, "roi_preview_file", None))
+    if args.no_preview and not preview_is_streamed and timeout == 0:
+        timeout = 30.0
+    deadline = time.monotonic() + timeout if timeout > 0 else None
+    if not args.no_preview:
+        print("Live camera preview active during ROI detection. Press Q or ESC to quit.")
+    elif preview_is_streamed:
+        print("Streaming the ROI camera preview to the dashboard.")
+    else:
+        print("ROI detection is running without a camera preview; use Ctrl+C to cancel.")
+
+    waiting_message_printed = False
+    last_preview_at = 0.0
+    while True:
+        if _roi_cancel_requested(args):
+            raise KeyboardInterrupt
+        frame = camera.get_frame()
+        if frame is None:
+            key = wait_key(10) & 0xFF
+            if key in (ord("q"), ord("Q"), 27):
+                raise KeyboardInterrupt
+            if deadline is not None and time.monotonic() >= deadline:
+                raise RuntimeError("ROI detection timed out before all AprilTags were visible.")
+            continue
+
+        if not args.no_preview:
+            cv2.imshow("Camera", frame)
+        now = time.monotonic()
+        if now - last_preview_at >= 0.1:
+            _publish_roi_preview(frame, args)
+            last_preview_at = now
+        key = wait_key(1) & 0xFF
+        if key in (ord("q"), ord("Q"), 27):
+            raise KeyboardInterrupt
+        if time.monotonic() < settle_until:
+            continue
+
+        roi = detect_camera_roi(
+            frame,
+            (projector.width, projector.height),
+            tag_centers,
+            detector,
+        )
+        if roi is not None:
+            print(
+                "Detected camera ROI: "
+                f"x={roi[0]}, y={roi[1]}, width={roi[2]}, height={roi[3]}"
+            )
+            return roi
+        if not waiting_message_printed:
+            print("Waiting for all four AprilTags to be visible. Press Q or ESC to quit.")
+            waiting_message_printed = True
+        if deadline is not None and time.monotonic() >= deadline:
+            raise RuntimeError("ROI detection timed out before all AprilTags were visible.")
 
 
 def capture_frames(projector, camera, patterns, args):
@@ -528,7 +598,10 @@ def run_color_stripes_hardware(args, calibration):
     )
     projector, camera = create_hardware_devices(args, "Color stripes", calibration)
     try:
-        args.camera_roi = select_camera_roi(camera, projector, pattern_x, args)
+        roi_preview = np.zeros(
+            (args.projector_height, args.projector_width), dtype=np.uint8
+        )
+        args.camera_roi = select_camera_roi(camera, projector, roi_preview, args)
         captures = capture_color_frames(
             projector, camera, [pattern_x, pattern_y], args
         )
@@ -584,6 +657,46 @@ def run_color_stripes_hardware(args, calibration):
         print("Two-shot RGB color-stripe reconstruction completed.")
     finally:
         camera.stop_cam()
+        projector.close()
+
+
+def run_roi_detection(args):
+    calibration = load_calibration(args) if args.simulate else None
+    projector, camera = create_hardware_devices(args, "ROI detection", calibration)
+    camera_stopped = False
+    try:
+        preview = np.zeros(
+            (args.projector_height, args.projector_width), dtype=np.uint8
+        )
+        roi = select_camera_roi(camera, projector, preview, args)
+        if roi is None:
+            raise RuntimeError("ROI-only mode did not produce a camera ROI.")
+        if args.hold_projector:
+            camera.stop_cam()
+            camera_stopped = True
+            projector.show(
+                np.zeros(
+                    (args.projector_height, args.projector_width, 3),
+                    dtype=np.uint8,
+                )
+            )
+            wait_key(50)
+        x, y, width, height = (int(value) for value in roi)
+        print(
+            "ROI_RESULT="
+            + json.dumps(
+                {"x": x, "y": y, "width": width, "height": height},
+                separators=(",", ":"),
+            ),
+            flush=True,
+        )
+        if args.hold_projector:
+            release_path = Path(args.projector_release_file)
+            while not release_path.exists():
+                wait_key(100)
+    finally:
+        if not camera_stopped:
+            camera.stop_cam()
         projector.close()
 
 
@@ -846,13 +959,27 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
-    parser.add_argument("--camera", type=int, default=1)
+    parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--fps", type=int, default=20)
     parser.add_argument(
         "--projector-settle",
         type=float,
         default=1.0,
         help="Seconds to wait after showing a pattern before ROI detection.",
+    )
+    parser.add_argument(
+        "--roi-timeout",
+        type=float,
+        default=0,
+        help="Optional ROI detection timeout in seconds (0 waits until tags are found or the user quits).",
+    )
+    parser.add_argument(
+        "--roi-preview-file",
+        help="Write live ROI camera preview JPEGs here instead of opening a window.",
+    )
+    parser.add_argument(
+        "--roi-cancel-file",
+        help="Cancel ROI detection when this file appears.",
     )
     parser.add_argument("--projector-width", type=int, default=1280)
     parser.add_argument("--projector-height", type=int, default=720)
@@ -876,6 +1003,20 @@ def parse_args():
         help="Fraction of dot-grid cells that contain a dot (default: 0.65).",
     )
     parser.add_argument("--hardware", action="store_true")
+    parser.add_argument(
+        "--roi-only",
+        action="store_true",
+        help="Project only the AprilTag ROI target, detect it, and exit.",
+    )
+    parser.add_argument(
+        "--hold-projector",
+        action="store_true",
+        help="After ROI detection, show a black projector image until released.",
+    )
+    parser.add_argument(
+        "--projector-release-file",
+        help="Release a held black projector window when this file appears.",
+    )
     parser.add_argument(
         "--auto-capture",
         action="store_true",
@@ -993,12 +1134,26 @@ def parse_args():
     args = parser.parse_args()
     if args.manual_roi and args.no_preview:
         parser.error("--manual-roi needs the camera preview; drop --no-preview.")
+    if args.roi_timeout < 0:
+        parser.error("--roi-timeout must be zero or greater.")
+    if args.hold_projector and not args.roi_only:
+        parser.error("--hold-projector requires --roi-only.")
+    if args.hold_projector and not args.projector_release_file:
+        parser.error("--hold-projector requires --projector-release-file.")
     return args
 
 
 if __name__ == "__main__":
     arguments = parse_args()
-    if arguments.hardware or arguments.simulate:
+    if arguments.roi_only:
+        if not (arguments.hardware or arguments.simulate):
+            raise SystemExit("--roi-only requires --hardware or --simulate.")
+        try:
+            run_roi_detection(arguments)
+        except KeyboardInterrupt:
+            print("ROI detection cancelled by user.", flush=True)
+            raise SystemExit(130)
+    elif arguments.hardware or arguments.simulate:
         run_hardware(arguments)
     else:
         run_synthetic(arguments)

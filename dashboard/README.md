@@ -22,7 +22,7 @@ feed, and the API. There is no separate Node server anymore.
 dashboard's camera feed uses it, and it also runs on its own:
 
 ```bash
-python dashboard/face_alignment.py --camera 1
+python dashboard/face_alignment.py --camera 0
 ```
 
 Press `Q` while the camera window is focused to quit.
@@ -46,10 +46,12 @@ calibration code).
 `app.py` also connects the dashboard to the face recognition pipeline
 (`faceid` in `generate_data`) and keeps users in SQLite.
 
-- **Start Scan** shows the alignment feed. Once the face has stayed aligned
-  for 1 second, the page takes a 3D scan, draws it in the 3D Point Cloud
-  viewer, and shows "Access granted" or "Access denied" under
-  Verification Status.
+- **Start Scan** first projects a tag-only target and detects the scan ROI.
+  The detector's live camera preview appears in the dashboard, and **Stop Scan**
+  cancels detection. After detection succeeds, the same view switches to face
+  alignment while a black frame stays on the projector. Once the face has stayed
+  aligned for 1 second, the scanner captures the color-stripe patterns inside
+  that ROI, draws the point cloud, and shows the verification result.
 - **Adjust Verified Users** adds a person and enrolls their face from 5 scans
   taken in one sitting (Add and scan face), re-scans a face, or removes a
   person together with their template and saved scans.
@@ -75,17 +77,27 @@ By default `app.py` looks for `../generate_data`, with the `faceid` and
 
 | `--scanner` | What a scan is |
 |---|---|
-| `color_stripes` (default) | The rig. Runs `scanning/structured_light_harness.py --hardware --algorithm color_stripes --auto-capture --no-preview` as its own process (macOS needs the projector and camera windows on that process's main thread), then reads the `.ply` it writes. Takes about 5 s; enrollment takes 5 scans. |
-| `simulated` | The same command with `--simulate`: a simulated projector and camera looking at a flat wall through the saved calibration. Everything runs without the rig. A wall is not a face, so it only checks the wiring. |
+| `color_stripes` (default) | The rig. Before alignment, the dashboard runs the harness in `--roi-only` mode, which projects AprilTags on a solid background. After alignment, it passes the detected `--camera-roi` to the color-stripe capture subprocess, then reads the `.ply` it writes. Enrollment also detects the ROI before its 5 scans. |
+| `simulated` | The same ROI-then-capture flow with `--simulate`: a simulated projector and camera looking at a flat wall through the saved calibration. Everything runs without the rig. A wall is not a face, so it only checks the wiring. |
 | `placeholder` | Synthetic face scans of test-split people the model never trained on. A "Placeholder scanner sees" menu (next to Stop Scan, and on the users page) picks a person or a printed photo of them. |
 
 With the rig:
 
 - Connect the projector as an extended display (not mirrored).
-- The alignment feed and the scanner use the same camera, the ELP at index 1 by default (`--camera N` to change it), so "aligned" means aligned for the scanner. The feed is stopped during each scan to free the camera.
+- The alignment feed and the scanner use the same camera, index 0 by default (`--camera N` to change it), so "aligned" means aligned for the scanner. The feed is stopped during each scan to free the camera.
+- Clicking **Start Scan** runs ROI detection first; the live camera preview appears in the dashboard while the detector retries. **Stop Scan** cancels it. Only after ROI detection succeeds does the web alignment feed start.
 - Extra harness options go in `SCANNER_ARGS`, for example `SCANNER_ARGS="--foreground-only --background-depth-tolerance 0.05"`.
 - The last scan's `.ply` and camera images are kept in `dashboard/data/last_capture/` for checking.
 - If a scan fails, the error appears in the dashboard status line, and the harness's full output is printed in the terminal running `app.py`.
+
+The app loads the PyTorch FaceID model and synchronizes enrolled templates during
+startup; rebuilding templates for users enrolled with a different model can add
+startup time. The app logs how long model and gallery initialization takes.
+The OpenCV face-alignment detector is also loaded at startup, moving its
+initialization delay out of the scan workflow. During **Start Scan**, ROI
+detection opens the camera once; the extra camera open from the old preflight
+health check has been removed, and the face detector is cached for the alignment
+feed.
 
 To try the placeholder:
 
@@ -110,6 +122,10 @@ Flask serves these next to the pages.
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/api/alignment` | how long the face in the camera feed has been aligned |
+| POST | `/api/roi` | detect the scan area before starting face alignment |
+| GET | `/api/roi_feed` | live camera preview while scan-area detection is running |
+| POST | `/api/roi/cancel` | cancel current scan-area detection |
+| POST | `/api/roi/release` | close the black projector frame after alignment |
 | POST | `/api/scan` | take a 3D scan and identify it: decision, scores, points for the viewer |
 | GET | `/api/users` | users and whether their face is enrolled |
 | POST | `/api/users` | `{name, role}`: add a user and enroll their face |

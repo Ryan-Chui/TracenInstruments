@@ -1,5 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -40,6 +43,158 @@ class RoiDetectionTests(unittest.TestCase):
         self.assertLessEqual(roi[1], 60)
         self.assertGreaterEqual(roi[2], 875)
         self.assertGreaterEqual(roi[3], 535)
+
+    def test_missing_tags_are_retryable(self):
+        frame = np.zeros((600, 1000, 3), dtype=np.uint8)
+        centers = {tag_id: (tag_id, tag_id) for tag_id in harness.APRILTAG_IDS}
+
+        roi = harness.detect_camera_roi(frame, (1280, 720), centers)
+
+        self.assertIsNone(roi)
+
+    def test_roi_preview_is_written_as_a_jpeg(self):
+        frame = np.full((48, 64, 3), 127, dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preview.jpg"
+            args = SimpleNamespace(roi_preview_file=str(path))
+
+            harness._publish_roi_preview(frame, args)
+            decoded = cv2.imread(str(path))
+
+        self.assertEqual(decoded.shape, frame.shape)
+
+    def test_live_roi_detection_retries_until_success(self):
+        frames = [
+            np.zeros((20, 20, 3), dtype=np.uint8),
+            np.ones((20, 20, 3), dtype=np.uint8),
+        ]
+        camera = SimpleNamespace(get_frame=lambda: frames.pop(0))
+        projector = SimpleNamespace(width=1280, height=720, show=lambda image: None)
+        args = SimpleNamespace(
+            camera_roi=None,
+            full_frame=False,
+            manual_roi=False,
+            no_preview=False,
+            projector_settle=0,
+            roi_timeout=1,
+            roi_tag_size=10,
+            roi_tag_margin=4,
+        )
+
+        with patch.object(harness, "_april_tag_detector", return_value=object()), \
+             patch.object(harness, "detect_camera_roi", side_effect=[None, (1, 2, 3, 4)]) as detect, \
+             patch.object(harness.cv2, "imshow") as show, \
+             patch.object(harness, "wait_key", return_value=255):
+            roi = harness.select_camera_roi(camera, projector, np.zeros((720, 1280)), args)
+
+        self.assertEqual(roi, (1, 2, 3, 4))
+        self.assertEqual(detect.call_count, 2)
+        self.assertEqual(show.call_count, 2)
+
+    def test_live_roi_detection_can_be_cancelled(self):
+        camera = SimpleNamespace(
+            get_frame=lambda: np.zeros((20, 20, 3), dtype=np.uint8)
+        )
+        projector = SimpleNamespace(width=1280, height=720, show=lambda image: None)
+        args = SimpleNamespace(
+            camera_roi=None,
+            full_frame=False,
+            manual_roi=False,
+            no_preview=False,
+            projector_settle=0,
+            roi_timeout=1,
+            roi_tag_size=10,
+            roi_tag_margin=4,
+        )
+
+        with patch.object(harness, "_april_tag_detector", return_value=object()), \
+             patch.object(harness.cv2, "imshow"), \
+             patch.object(harness, "wait_key", return_value=ord("q")):
+            with self.assertRaises(KeyboardInterrupt):
+                harness.select_camera_roi(
+                    camera, projector, np.zeros((720, 1280)), args
+                )
+
+    def test_dashboard_cancel_file_stops_detection(self):
+        camera = SimpleNamespace(
+            get_frame=lambda: np.zeros((20, 20, 3), dtype=np.uint8)
+        )
+        projector = SimpleNamespace(width=1280, height=720, show=lambda image: None)
+        with tempfile.TemporaryDirectory() as directory:
+            cancel_path = Path(directory) / "cancel"
+            cancel_path.touch()
+            args = SimpleNamespace(
+                camera_roi=None,
+                full_frame=False,
+                manual_roi=False,
+                no_preview=True,
+                projector_settle=0,
+                roi_timeout=0,
+                roi_tag_size=10,
+                roi_tag_margin=4,
+                roi_cancel_file=str(cancel_path),
+            )
+
+            with patch.object(harness, "_april_tag_detector", return_value=object()):
+                with self.assertRaises(KeyboardInterrupt):
+                    harness.select_camera_roi(
+                        camera, projector, np.zeros((720, 1280)), args
+                    )
+
+    def test_roi_only_holds_projector_black_until_released(self):
+        with tempfile.TemporaryDirectory() as directory:
+            release_path = Path(directory) / "release"
+            shown = []
+            camera = SimpleNamespace(stop_cam=lambda: None)
+            projector = SimpleNamespace(
+                show=lambda image: shown.append(image.copy()),
+                close=lambda: None,
+            )
+            args = SimpleNamespace(
+                simulate=False,
+                projector_width=1280,
+                projector_height=720,
+                hold_projector=True,
+                projector_release_file=str(release_path),
+            )
+
+            def release_on_wait(_delay):
+                release_path.touch()
+                return -1
+
+            with patch.object(
+                harness, "create_hardware_devices", return_value=(projector, camera)
+            ), patch.object(
+                harness, "select_camera_roi", return_value=(10, 20, 300, 200)
+            ), patch.object(harness, "wait_key", side_effect=release_on_wait):
+                harness.run_roi_detection(args)
+
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0].shape, (720, 1280, 3))
+        self.assertFalse(np.any(shown[0]))
+
+    def test_auto_capture_takes_both_color_stripe_photos_without_keypress(self):
+        frame_index = {"value": 0}
+
+        def get_frame():
+            frame_index["value"] += 1
+            return np.full((2, 2, 3), frame_index["value"], dtype=np.uint8)
+
+        shown = []
+        projector = SimpleNamespace(show=lambda pattern: shown.append(pattern))
+        camera = SimpleNamespace(get_frame=get_frame)
+        patterns = [np.zeros((2, 2), dtype=np.uint8), np.ones((2, 2), dtype=np.uint8)]
+        args = SimpleNamespace(auto_capture=True, projector_settle=0)
+
+        with patch.object(harness, "wait_key", return_value=255) as wait_key, \
+             patch.object(harness, "show_camera_frame"):
+            captures = harness.capture_color_frames(projector, camera, patterns, args)
+
+        self.assertEqual(len(captures), 2)
+        self.assertEqual(len(shown), 2)
+        self.assertEqual(wait_key.call_count, 2)
+        np.testing.assert_array_equal(captures[0], np.ones((2, 2, 3), dtype=np.uint8))
+        np.testing.assert_array_equal(captures[1], np.full((2, 2, 3), 2, dtype=np.uint8))
 
     def test_crop_preserves_camera_roi_offset(self):
         frame = np.zeros((100, 160, 3), dtype=np.uint8)

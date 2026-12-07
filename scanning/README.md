@@ -75,7 +75,7 @@ frame:
 
 ```powershell
 python .\structured_light_harness.py --hardware `
-  --camera 1 --width 1280 --height 720 `
+  --camera 0 --width 1280 --height 720 `
   --projector-width 1280 --projector-height 720 `
   --camera-calibration .\data\calib_results\elp_camera `
   --projector-calibration .\data\calib_results\my_proj `
@@ -181,14 +181,20 @@ python .\structured_light_harness.py --hardware --algorithm color_stripes `
 Leave a strip of background visible around the subject inside the selected
 ROI so the background depth can be estimated.
 
-By default, hardware mode projects a preview containing four AprilTags at its
-corners, detects them in the camera image, and automatically computes the scan
-area. The live camera preview is then cropped to that area. The underlying
-captured frames remain in full camera coordinates so the existing calibration
-continues to apply. If detection is not suitable for a setup, use
+By default, hardware mode projects four AprilTags on a solid dark background
+(without scan stripes), detects them in the camera image, and automatically
+computes the scan area. The live camera preview is then cropped to that area.
+The underlying captured frames remain in full camera coordinates so the
+existing calibration continues to apply. Use `--roi-only` to run just this
+tag projection and detection step, then exit with the detected rectangle
+reported as `ROI_RESULT`. If detection is not suitable for a setup, use
 `--manual-roi` for the interactive selector, or use `--full-frame` to scan the
 complete camera frame. The tag size and edge margin can be adjusted with
 `--roi-tag-size` and `--roi-tag-margin`.
+During automatic detection, the camera preview stays open and detection retries
+until all four tags are visible; press Q or Escape to cancel. Use
+`--roi-timeout SECONDS` to set a limit (0 means no timeout). With `--no-preview`,
+detection defaults to a 30-second timeout unless one is specified.
 
 For scripted runs, apply a camera-image rectangle `X Y WIDTH HEIGHT`:
 
@@ -243,7 +249,7 @@ aligned for a second:
 
 ```bash
 python structured_light_harness.py --hardware --algorithm color_stripes \
-    --auto-capture --no-preview --camera 1 --output <dashboard/data/last_capture/color_stripes.ply>
+    --auto-capture --no-preview --camera 0 --output <dashboard/data/last_capture/color_stripes.ply>
 ```
 
 It reads the `.ply` that writes. Three options exist for this, and all of them

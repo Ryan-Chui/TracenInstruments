@@ -573,6 +573,14 @@
             background: var(--surface);
         }
 
+        .camera-feed-message {
+            position: absolute;
+            z-index: 1;
+            padding: 12px 18px;
+            color: var(--muted);
+            text-align: center;
+        }
+
         .scan-controls {
             display: flex;
             justify-content: flex-start;
@@ -869,6 +877,7 @@
                     id="cameraFeed"
                     alt="Live face alignment camera feed"
                 >
+                <p id="cameraFeedMessage" class="camera-feed-message" hidden></p>
             </div>
         </section>
 
@@ -909,6 +918,7 @@
         const cameraFeed = document.getElementById("cameraFeed");
         const beginButton = document.getElementById("beginButton");
         const stopButton = document.getElementById("stopButton");
+        const cameraFeedMessage = document.getElementById("cameraFeedMessage");
         const status = document.getElementById("status");
         const verificationResult = document.getElementById("verificationResult");
         const pointSizeSlider = document.getElementById("customRange");
@@ -919,6 +929,7 @@
         const adjustUsersButton = document.getElementById("adjustUsersButton");
 
         let scanning = false;
+        let roiDetecting = false;
         let scanRun = 0; // changes on every start/stop, so an old alignment wait quits
 
         // Seconds the face must stay aligned before the 3D scan starts.
@@ -965,51 +976,60 @@
 beginButton.addEventListener("click", async () => {
     if (scanning) return;
 
+    scanning = true;
+    roiDetecting = true;
+    const run = ++scanRun;
     beginButton.disabled = true;
-    status.textContent = "Checking camera...";
+    stopButton.disabled = false;
+    status.textContent = "Detecting scan area...";
+    cameraFeed.alt = "Live camera feed while detecting the scan area";
+    cameraFeed.style.display = "block";
+    cameraFeedMessage.textContent = "Connecting to scanner camera…";
+    cameraFeedMessage.hidden = false;
+    cameraFeed.src = "/api/roi_feed?t=" + Date.now();
     showVerification(null, ""); // the last person's result doesn't apply anymore
 
     try {
-        const response = await fetch("/health", {
-            cache: "no-store"
-        });
+        const roiResponse = await fetch("/api/roi", { method: "POST" });
+        const roi = await roiResponse.json().catch(() => ({}));
 
-        const result = await response.json();
-
-        if (!response.ok || !result.ok) {
-            throw new Error(result.error || "Camera check failed.");
+        if (run !== scanRun || !scanning) return;
+        if (!roiResponse.ok || !roi.ok) {
+            throw new Error(roi.error || "Scan area detection failed.");
         }
-
 
         if (!cameraFeed) {
             throw new Error("Camera feed element not found.");
         }
 
-        // Camera is ready
-        scanning = true;
-
-        cameraFeed.style.display = "block";
-
-        stopButton.disabled = false;
-        status.textContent = "Starting face scan...";
-
+        roiDetecting = false;
+        cameraFeedMessage.textContent = "Loading face alignment…";
+        cameraFeedMessage.hidden = false;
+        cameraFeed.alt = "Live face alignment camera feed";
+        status.textContent = "Starting face alignment...";
         cameraFeed.src = "/video_feed?t=" + Date.now();
 
-        waitForAlignment(++scanRun);
+        waitForAlignment(run);
 
     } catch (error) {
+        if (run !== scanRun) return;
         console.error("Scan initialization error:", error);
 
         status.textContent = "Scan error: " + error.message;
-
-        beginButton.disabled = false;
+        roiDetecting = false;
         scanning = false;
+        cameraFeed.src = "";
+        cameraFeed.style.display = "none";
+        cameraFeedMessage.hidden = true;
+        beginButton.disabled = false;
+        stopButton.disabled = true;
     }
 });
 
 
         cameraFeed.addEventListener("load", () => {
-            if (scanning) {
+            cameraFeedMessage.hidden = true;
+            if (scanning && !roiDetecting) {
                 status.textContent =
                     "Scan running. Follow the instructions shown on the video.";
             }
@@ -1017,25 +1037,48 @@ beginButton.addEventListener("click", async () => {
 
         cameraFeed.addEventListener("error", () => {
             if (scanning) {
-                status.textContent =
-                    "Unable to display the camera feed. Check the camera and server.";
+                status.textContent = roiDetecting
+                    ? "The ROI camera preview is unavailable; detection is still running. Stop Scan to cancel."
+                    : "Unable to display the camera feed. Check the camera and server.";
             }
         });
 
         stopButton.addEventListener("click", () => stopScan());
 
-        function stopScan(message = "Scan stopped.") {
+        function releaseProjectorBlank() {
+            return fetch("/api/roi/release", { method: "POST" }).then(async (response) => {
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || !result.ok) {
+                    throw new Error(result.error || "Could not close the projector blank.");
+                }
+            });
+        }
+
+        function stopScan(message = "Scan stopped.", releaseProjector = true) {
+            const cancelRoi = roiDetecting;
+            roiDetecting = false;
             scanning = false;
             scanRun++;
 
             // Clearing the image source closes the streaming request.
             cameraFeed.src = "";
             cameraFeed.style.display = "none";
+            cameraFeedMessage.hidden = true;
 
             beginButton.disabled = false;
             stopButton.disabled = true;
 
             status.textContent = message;
+            if (cancelRoi) {
+                fetch("/api/roi/cancel", { method: "POST" }).catch((error) => {
+                    console.error("Could not cancel ROI detection:", error);
+                });
+            } else if (releaseProjector) {
+                releaseProjectorBlank().catch((error) => {
+                    console.error("Could not release projector blank:", error);
+                    status.textContent = error.message;
+                });
+            }
         }
 
         /* 3D scan: once the face has stayed aligned, capture and verify it */
@@ -1063,11 +1106,12 @@ beginButton.addEventListener("click", async () => {
 
         async function captureScan() {
             // Closing the feed frees the camera for the 3D scanner.
-            stopScan("Face aligned. Taking the 3D scan, hold still...");
+            stopScan("Face aligned. Automatically capturing both scan photos...", false);
             beginButton.disabled = true;
             showVerification(null, "Verifying...");
 
             try {
+                await releaseProjectorBlank();
                 const response = await fetch("/api/scan", { method: "POST" });
                 const result = await response.json().catch(() => ({}));
 
@@ -1116,6 +1160,11 @@ beginButton.addEventListener("click", async () => {
 
         window.addEventListener("beforeunload", () => {
             cameraFeed.src = "";
+            if (roiDetecting) {
+                navigator.sendBeacon("/api/roi/cancel");
+            } else {
+                navigator.sendBeacon("/api/roi/release");
+            }
         });
 
         // document.getElementById("adjustUsersButton").addEventListener("click", () => {

@@ -5,6 +5,16 @@
     <title>Verified Users</title>
     <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css">
     <link rel="stylesheet" href="custom.css">
+    <style>
+        #roiPreviewPanel { margin: 16px 0; }
+        #roiPreview {
+            display: block;
+            max-width: 100%;
+            max-height: 360px;
+            margin-bottom: 12px;
+            background: #111;
+        }
+    </style>
 </head>
 <body>
 <div class="container py-4">
@@ -21,6 +31,13 @@
     <div id="placeholderScanner" class="placeholder-scanner mb-3" hidden></div>
 
     <p id="message" role="status"></p>
+    <section id="roiPreviewPanel" aria-label="Scan area detection" hidden>
+        <p>Detecting scan area. Keep all four AprilTags visible.</p>
+        <img id="roiPreview" alt="Live camera feed while detecting the scan area">
+        <button id="cancelRoiButton" class="btn btn-secondary" type="button">
+            Cancel ROI Detection
+        </button>
+    </section>
 
     <table class="table">
         <thead><tr><th>Name</th><th>Role</th><th>Face</th><th></th></tr></thead>
@@ -33,6 +50,11 @@
 const rows = document.getElementById("userRows");
 const message = document.getElementById("message");
 const addButton = document.getElementById("addButton");
+const roiPreviewPanel = document.getElementById("roiPreviewPanel");
+const roiPreview = document.getElementById("roiPreview");
+const cancelRoiButton = document.getElementById("cancelRoiButton");
+let roiDetectionActive = false;
+let roiCancelRequested = false;
 
 async function api(url, options) {
     const res = await fetch(url, {
@@ -45,6 +67,38 @@ async function api(url, options) {
     }
     return res.status === 204 ? null : res.json();
 }
+
+async function prepareRoiForEnrollment() {
+    roiDetectionActive = true;
+    roiCancelRequested = false;
+    roiPreviewPanel.hidden = false;
+    cancelRoiButton.disabled = false;
+    roiPreview.src = "/api/roi_feed?t=" + Date.now();
+
+    let cancelled = false;
+    try {
+        await api("/api/roi", { method: "POST" });
+    } finally {
+        cancelled = roiCancelRequested;
+        roiDetectionActive = false;
+        roiCancelRequested = false;
+        cancelRoiButton.disabled = true;
+        roiPreview.src = "";
+        roiPreviewPanel.hidden = true;
+    }
+    if (cancelled) throw new Error("ROI detection cancelled.");
+}
+
+cancelRoiButton.addEventListener("click", async () => {
+    if (!roiDetectionActive) return;
+    roiCancelRequested = true;
+    cancelRoiButton.disabled = true;
+    try {
+        await api("/api/roi/cancel", { method: "POST" });
+    } catch (error) {
+        message.textContent = error.message;
+    }
+});
 
 async function loadUsers() {
     try {
@@ -86,8 +140,9 @@ function scanningMessage(name) {
 
 async function enrollUser(u, button) {
     button.disabled = true;
-    message.textContent = scanningMessage(u.name);
     try {
+        await prepareRoiForEnrollment();
+        message.textContent = scanningMessage(u.name);
         const body = await api("/api/users/" + u.id + "/enroll", { method: "POST" });
         message.textContent = `${u.enrolled ? "Re-enrolled" : "Enrolled"} ${u.name} from ${body.n_used} of ${body.n_taken} scans.`;
         loadUsers();
@@ -109,8 +164,9 @@ document.getElementById("addForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = document.getElementById("newName").value.trim();
     addButton.disabled = true;
-    message.textContent = scanningMessage(name);
     try {
+        await prepareRoiForEnrollment();
+        message.textContent = scanningMessage(name);
         const body = await api("/api/users", {
             method: "POST",
             body: JSON.stringify({
@@ -129,6 +185,14 @@ document.getElementById("addForm").addEventListener("submit", async (e) => {
 try {
     document.documentElement.setAttribute("data-theme", localStorage.getItem("theme") || "light");
 } catch (e) {}
+
+    window.addEventListener("beforeunload", () => {
+        if (roiDetectionActive) {
+            navigator.sendBeacon("/api/roi/cancel");
+        } else {
+            navigator.sendBeacon("/api/roi/release");
+        }
+    });
 
 loadUsers();
 </script>
