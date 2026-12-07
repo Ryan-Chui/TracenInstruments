@@ -65,7 +65,7 @@ class SimulatedCamera:
         frame += self.rng.normal(0, self.noise, frame.shape)
         return frame.clip(0, 255).astype(np.uint8)
 
-    def stop_cam(self):
+    def stop_cam(self, preserve_projector=False):
         pass
 
 

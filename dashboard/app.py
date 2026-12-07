@@ -1,6 +1,7 @@
 from flask import Flask, Response, jsonify, request
 import argparse
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -80,7 +81,13 @@ def stop_camera_feed(timeout=2.0):
 
 
 def open_camera():
-    camera = cv2.VideoCapture(CAMERA_INDEX)
+    if sys.platform == "darwin":
+        backend = cv2.CAP_AVFOUNDATION
+    elif sys.platform.startswith("win"):
+        backend = cv2.CAP_DSHOW
+    else:
+        backend = cv2.CAP_ANY
+    camera = cv2.VideoCapture(CAMERA_INDEX, backend)
     if camera.isOpened():
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)

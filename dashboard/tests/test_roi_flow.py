@@ -24,6 +24,15 @@ class RoiFlowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(detect.call_args.kwargs["preview_to_dashboard"])
 
+    def test_alignment_camera_uses_directshow_on_windows(self):
+        camera = SimpleNamespace(isOpened=lambda: True, set=lambda *_args: None)
+        with patch.object(dashboard_app.sys, "platform", "win32"), patch.object(
+            dashboard_app.cv2, "VideoCapture", return_value=camera
+        ) as video_capture:
+            dashboard_app.open_camera()
+
+        video_capture.assert_called_once_with(0, dashboard_app.cv2.CAP_DSHOW)
+
     def test_dashboard_roi_holds_blank_until_explicit_release(self):
         release_seen = []
 

@@ -93,10 +93,16 @@ class Camera(object):
             dst = dst[y:y+h, x:x+w]
             return dst
     
-    def stop_cam(self):
+    def stop_cam(self, preserve_projector=False):
         """
         Stops the camera
         """
         self.thread_active = False
         self.capture.release()
-        cv2.destroyAllWindows()
+        if preserve_projector:
+            try:
+                cv2.destroyWindow("Camera")
+            except cv2.error:
+                pass
+        else:
+            cv2.destroyAllWindows()

@@ -82,7 +82,14 @@ def _publish_roi_preview(frame, args):
     path = Path(preview_path)
     temporary_path = path.with_name(path.name + ".tmp")
     temporary_path.write_bytes(buffer.tobytes())
-    os.replace(temporary_path, path)
+    for attempt in range(10):
+        try:
+            os.replace(temporary_path, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.02)
 
 
 def _roi_cancel_requested(args):
@@ -672,7 +679,7 @@ def run_roi_detection(args):
         if roi is None:
             raise RuntimeError("ROI-only mode did not produce a camera ROI.")
         if args.hold_projector:
-            camera.stop_cam()
+            camera.stop_cam(preserve_projector=True)
             camera_stopped = True
             projector.show(
                 np.zeros(

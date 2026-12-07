@@ -49,9 +49,10 @@ calibration code).
 - **Start Scan** first projects a tag-only target and detects the scan ROI.
   The detector's live camera preview appears in the dashboard, and **Stop Scan**
   cancels detection. After detection succeeds, the same view switches to face
-  alignment while a black frame stays on the projector. Once the face has stayed
-  aligned for 1 second, the scanner captures the color-stripe patterns inside
-  that ROI, draws the point cloud, and shows the verification result.
+  alignment while a fullscreen black frame stays on the projector. Once the
+  face has stayed aligned for 1 second, the scanner captures the color-stripe
+  patterns inside that ROI, draws the point cloud, and shows the verification
+  result.
 - **Adjust Verified Users** adds a person and enrolls their face from 5 scans
   taken in one sitting (Add and scan face), re-scans a face, or removes a
   person together with their template and saved scans.
@@ -97,7 +98,8 @@ The OpenCV face-alignment detector is also loaded at startup, moving its
 initialization delay out of the scan workflow. During **Start Scan**, ROI
 detection opens the camera once; the extra camera open from the old preflight
 health check has been removed, and the face detector is cached for the alignment
-feed.
+feed. The alignment feed uses the same platform-specific camera backend as the
+scanner (DirectShow on Windows).
 
 To try the placeholder:
 

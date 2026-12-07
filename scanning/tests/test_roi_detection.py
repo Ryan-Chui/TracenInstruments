@@ -7,6 +7,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
+from scanner.acquisition.camera import Camera
 import structured_light_harness as harness
 from colored_stripes import generate_color_stripe_pattern
 
@@ -57,11 +58,26 @@ class RoiDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "preview.jpg"
             args = SimpleNamespace(roi_preview_file=str(path))
+            replace = harness.os.replace
+            replace_calls = []
 
-            harness._publish_roi_preview(frame, args)
+            def replace_after_reader_releases(source, destination):
+                replace_calls.append((source, destination))
+                if len(replace_calls) == 1:
+                    raise PermissionError("preview is being read")
+                return replace(source, destination)
+
+            with patch.object(
+                harness.os,
+                "replace",
+                side_effect=replace_after_reader_releases,
+            ), patch.object(harness.time, "sleep") as sleep:
+                harness._publish_roi_preview(frame, args)
             decoded = cv2.imread(str(path))
 
         self.assertEqual(decoded.shape, frame.shape)
+        self.assertEqual(len(replace_calls), 2)
+        sleep.assert_called_once_with(0.02)
 
     def test_live_roi_detection_retries_until_success(self):
         frames = [
@@ -145,7 +161,10 @@ class RoiDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             release_path = Path(directory) / "release"
             shown = []
-            camera = SimpleNamespace(stop_cam=lambda: None)
+            stop_args = []
+            camera = SimpleNamespace(
+                stop_cam=lambda **kwargs: stop_args.append(kwargs)
+            )
             projector = SimpleNamespace(
                 show=lambda image: shown.append(image.copy()),
                 close=lambda: None,
@@ -172,6 +191,20 @@ class RoiDetectionTests(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertEqual(shown[0].shape, (720, 1280, 3))
         self.assertFalse(np.any(shown[0]))
+        self.assertEqual(stop_args, [{"preserve_projector": True}])
+
+    def test_preserving_projector_does_not_destroy_all_windows(self):
+        camera = Camera.__new__(Camera)
+        camera.thread_active = True
+        camera.capture = SimpleNamespace(release=lambda: None)
+
+        with patch("scanner.acquisition.camera.cv2.destroyWindow") as destroy_window, \
+             patch("scanner.acquisition.camera.cv2.destroyAllWindows") as destroy_all:
+            camera.stop_cam(preserve_projector=True)
+
+        self.assertFalse(camera.thread_active)
+        destroy_window.assert_called_once_with("Camera")
+        destroy_all.assert_not_called()
 
     def test_auto_capture_takes_both_color_stripe_photos_without_keypress(self):
         frame_index = {"value": 0}
