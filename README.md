@@ -11,7 +11,7 @@ the scan and the decision and manages the verified users.
 |---|---|
 | `dashboard/` | **The app.** Flask serves the web pages, the camera feed, and the API; SQLite keeps the users. See `dashboard/README.md`. |
 | `scanning/` | Camera + projector calibration (`calibration/`) and structured-light scanning: `structured_light_harness.py` with the color-stripe, phase-shift, and coded-dot algorithms, the `scanner` package, and the Gray-code scripts in `src/`. See `scanning/README.md`. |
-| `generate_data/` | Synthetic training scans (`facesim`) and the recognition model (`faceid`), with the trained run in `runs/edgeconv`. |
+| `generate_data/` | Synthetic training scans (`facesim`) and the recognition model (`faceid`), with the trained run in `runs/edgeconv`. See `generate_data/README.md`. |
 | `TracenInstruments-nayeli/` | An older copy of the dashboard (superseded by `dashboard/`). |
 
 ## Set up (once)
