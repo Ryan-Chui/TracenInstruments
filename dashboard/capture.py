@@ -67,7 +67,9 @@ CAMERA = 0 # the scanner camera's index
 SCANNING_DIR = Path(__file__).resolve().parent.parent / "scanning"
 HARNESS = SCANNING_DIR / "structured_light_harness.py"
 CAPTURE_DIR = DATA_DIR / "last_capture" # the harness's .ply and camera images, replaced every scan
-SCAN_TIMEOUT = 120 # s; one scan takes ~5 s
+SCAN_TIMEOUT = 120 # s; one scan takes ~14 s: seven projected frames, each held
+                   # --projector-settle seconds (the finest stripe pattern is
+                   # projected twice, half a period apart)
 MAX_POINTS = 150_000 # random subset of bigger clouds: plenty for the face crop, much faster
 
 PLACEHOLDER_DATA = Path(os.environ.get("PLACEHOLDER_DATA", FACEID_CODE / "data" / "synth_v1"))
@@ -286,6 +288,35 @@ def get_roi_preview_path():
 def get_scan_preview_path():
     with _scan_preview_lock:
         return _scan_preview_path
+
+
+# One enrollment is several scans in a row, each its own scanner process with
+# its own preview file. Both the live feed and the page need to know that a
+# run of scans is still going when one of them ends, rather than treating the
+# gap as the end of the capture.
+_batch_lock = threading.Lock()
+_batch = {"active": False, "done": 0, "total": 0}
+
+
+def begin_capture_batch(total):
+    with _batch_lock:
+        _batch.update(active=True, done=0, total=int(total))
+
+
+def record_capture_done():
+    with _batch_lock:
+        _batch["done"] += 1
+
+
+def end_capture_batch():
+    with _batch_lock:
+        _batch["active"] = False
+
+
+def capture_batch():
+    """How far along a run of scans is: {active, done, total}."""
+    with _batch_lock:
+        return dict(_batch)
 
 
 def cancel_roi_detection():

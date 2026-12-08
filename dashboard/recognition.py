@@ -210,6 +210,26 @@ def display_points(cloud, limit=MAX_DISPLAY_POINTS, seed=0):
     return _format_display_points(cloud, limit, seed)
 
 
+def face_found(cloud):
+    """Could the preprocessing locate a face in this scan?
+
+    The scanner test reports this so a scan that came back full of points but
+    with no face in it reads as a failure rather than a success. It is the
+    same step :func:`display_face_points` relies on to centre its crop, and
+    the same one faceid runs before it will score anything.
+    """
+    from facesim.pointcloud import preprocess_face
+    pts = np.asarray(cloud, np.float64)
+    pts = pts[np.isfinite(pts).all(1)]
+    if len(pts) == 0:
+        return False
+    try:
+        preprocess_face(pts, 16, return_info=True)
+    except ValueError:
+        return False
+    return True
+
+
 def display_face_points(cloud, limit=MAX_DISPLAY_POINTS, seed=0):
     """
     Nose-centered face crop for focused viewing, in viewer-frame millimeters.

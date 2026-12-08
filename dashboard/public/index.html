@@ -933,6 +933,8 @@
         let scanRun = 0; // changes on every start/stop, so an old alignment wait quits
 
         // Seconds the face must stay aligned before the 3D scan starts.
+        // How long the face must hold still. The server decides and reports
+        // it on /api/alignment, so this is only the fallback if it does not.
         const ALIGNED_SECONDS = 1.0;
 
         // beginButton.addEventListener("click", async () => {
@@ -1078,7 +1080,9 @@ beginButton.addEventListener("click", async () => {
                     });
                     const alignment = await response.json();
 
-                    if (run === scanRun && alignment.aligned_for >= ALIGNED_SECONDS) {
+                    const needed = alignment.aligned_seconds || ALIGNED_SECONDS;
+
+                    if (run === scanRun && alignment.aligned_for >= needed) {
                         await captureScan();
                         return;
                     }
@@ -1167,23 +1171,53 @@ beginButton.addEventListener("click", async () => {
         //         "Verified-user management is not connected yet.";
         // });
 
-        document.getElementById("testScannerButton").addEventListener("click", async () => {
-            document.getElementById("status").textContent =
-                "Testing camera connection...";
+        /* Scanner test: one real scan down the same path as an access scan,
+           with nobody identified and nothing recorded. */
+        const testScannerButton = document.getElementById("testScannerButton");
+
+        testScannerButton.addEventListener("click", async () => {
+            if (scanning) return;
+
+            scanning = true;
+            scanRun++;
+            testScannerButton.disabled = true;
+            beginButton.disabled = true;
+            stopButton.disabled = true;
+            status.textContent = "Testing the scanner: detecting the scan area...";
+            cameraFeed.style.display = "block";
+            cameraFeed.alt = "Live scanner camera feed during the scanner test";
+            cameraFeedMessage.textContent = "Connecting to scanner camera…";
+            cameraFeedMessage.hidden = false;
+            cameraFeed.src = "/api/scan_feed?t=" + Date.now();
+            showVerification(null, "Testing scanner...");
 
             try {
-                const response = await fetch("/health", { cache: "no-store" });
-                const result = await response.json();
+                const response = await fetch("/api/scan/test", { method: "POST" });
+                const result = await response.json().catch(() => ({}));
 
                 if (!response.ok || !result.ok) {
-                    throw new Error(result.error || "Camera check failed.");
+                    throw new Error(result.error || "Scanner test failed.");
                 }
 
-                document.getElementById("status").textContent =
-                    "Camera backend is responding.";
+                window.updatePointCloud(result.points);
+                status.textContent = "Scanner test complete.";
+                showVerification(null, result.face_found
+                    ? `Scanner working: ${result.n_points} points, face found.`
+                    : `Scanner returned ${result.n_points} points, but no face was `
+                      + `found in them. Check lighting and that someone is in frame.`);
+
             } catch (error) {
-                document.getElementById("status").textContent =
-                    "Scanner test failed: " + error.message;
+                console.error("Scanner test error:", error);
+                status.textContent = "Scanner test failed: " + error.message;
+                showVerification(null, "");
+
+            } finally {
+                scanning = false;
+                cameraFeed.src = "";
+                cameraFeed.style.display = "none";
+                cameraFeedMessage.hidden = true;
+                testScannerButton.disabled = false;
+                beginButton.disabled = false;
             }
         });
   

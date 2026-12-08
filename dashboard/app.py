@@ -35,6 +35,12 @@ CAMERA_WIDTH = 1280
 CAMERA_HEIGHT = 720
 NO_FACE_MESSAGE = "place your face in the box"
 ALIGNED_MESSAGE = "aligned"
+ALIGNED_SECONDS = 1.0 # how long a face must hold still before a scan may start
+# How stale an alignment may be when a capture asks for one. The browser drops
+# the alignment feed to show the scan feed, so alignment is always a moment
+# old by the time the capture request arrives; this is the allowance for that
+# and for the round trip, not a window to scan in.
+ALIGNMENT_GRACE_SECONDS = 10.0
 
 database.init()
 
@@ -42,7 +48,11 @@ database.init()
 # and starts the 3D scan once the face has stayed aligned. The scan stops
 # the feed first so the scanner can use the camera.
 feed_lock = threading.Lock()
-feed_state = {"active": 0, "message": "", "aligned_since": None, "updated": 0.0}
+feed_state = {"active": 0, "message": "", "aligned_since": None, "updated": 0.0,
+              # When a face last finished holding still. Unlike aligned_since
+              # this outlives the feed, because every capture path stops the
+              # feed before it scans and then asks whether a face was aligned.
+              "aligned_at": 0.0}
 feed_stop = threading.Event()
 face_detector_lock = threading.Lock()
 face_detector = None
@@ -86,6 +96,10 @@ def update_alignment(message):
             feed_state["aligned_since"] = None
         elif feed_state["aligned_since"] is None:
             feed_state["aligned_since"] = now
+
+        held = feed_state["aligned_since"]
+        if held is not None and now - held >= ALIGNED_SECONDS:
+            feed_state["aligned_at"] = now
 
         feed_state["message"] = message
         feed_state["updated"] = now
@@ -156,8 +170,40 @@ def crop_alignment_frame(frame):
     return frame[y0:y1, x0:x1]
 
 
-def capture_clouds(count):
-    """Scan with the dashboard feed paused so the scanner can own the camera."""
+def face_aligned_recently():
+    """Did a face finish holding still just now?"""
+    with feed_lock:
+        aligned_at = feed_state["aligned_at"]
+    return bool(aligned_at) and (time.time() - aligned_at) <= ALIGNMENT_GRACE_SECONDS
+
+
+def capture_clouds(count, align=True):
+    """Scan with the dashboard feed paused so the scanner can own the camera.
+
+    ``align`` is on by default, so a scan of a person waits for that person
+    to be in position: enrollment used to start scanning the moment the scan
+    area was found, whoever happened to be in front of the rig and wherever
+    they were looking, which is how it came to take face templates of people
+    mid-turn. The access scan always waited, but only because the page it is
+    driven from chose to; the check lives here now so it holds for every
+    caller, and a new one has to say it does not want it.
+
+    The wait itself still belongs to the page, because only a browser holding
+    the feed open produces alignment at all, and the person needs to see
+    themselves to get into position. What is checked here is that it
+    happened: the page drops the alignment feed to show the scan feed, so by
+    now the alignment is a moment old rather than live.
+
+    The scanner test passes ``align=False``. It is there to tell you whether
+    the rig works, which you want to know when you are pointing it at a wall
+    and when nobody can get it to see a face at all.
+    """
+    if align and not capture.PLACEHOLDER and not face_aligned_recently():
+        raise capture.ScannerError(
+            "No aligned face to scan. Keep your face in the box on the camera "
+            f"feed until it reads \"{ALIGNED_MESSAGE}\", then try again."
+        )
+
     stop_camera_feed()
 
     try:
@@ -167,8 +213,14 @@ def capture_clouds(count):
             if roi is None:
                 raise capture.ScannerError("ROI detection did not return a scan area.")
             capture.set_camera_roi(roi)
-        return [capture.capture_cloud() for _ in range(count)]
+        capture.begin_capture_batch(count)
+        clouds = []
+        for _ in range(count):
+            clouds.append(capture.capture_cloud())
+            capture.record_capture_done()
+        return clouds
     finally:
+        capture.end_capture_batch()
         capture.set_camera_roi(None)
         feed_stop.clear()
 
@@ -385,22 +437,48 @@ def roi_video_feed():
     )
 
 
+@app.route("/api/scan_progress")
+def scan_progress():
+    """Which scan of a run is being taken, for a page waiting on enrollment.
+
+    Enrollment is one HTTP request that takes several scans, so the page it
+    was started from cannot otherwise tell the difference between progress
+    and a scanner stuck repeating itself.
+    """
+    return jsonify({"ok": True, **capture.capture_batch()})
+
+
 @app.route("/api/scan_feed")
 def scan_video_feed():
-    """Stream frames published by the scanner process during an active scan."""
+    """Stream frames published by the scanner processes during a run of scans.
+
+    Enrollment is several scans in a row and each one is a separate scanner
+    process with its own preview file, so following a single file ends the
+    stream when the first scan does, leaving the page on a frozen frame for
+    the rest of the run. This follows whichever preview is current and waits
+    through the gaps between scans, for as long as the run is still going.
+    """
     def frames():
         deadline = time.monotonic() + 15.0
-        preview_path = None
-        while time.monotonic() < deadline:
-            preview_path = capture.get_scan_preview_path()
-            if preview_path is not None:
-                break
-            time.sleep(0.05)
-        if preview_path is None:
-            return
-
+        streaming = None
         last_modified = None
-        while capture.get_scan_preview_path() == preview_path:
+
+        while True:
+            preview_path = capture.get_scan_preview_path()
+
+            if preview_path is None:
+                # Between two scans of a run, or before the first one starts.
+                batch = capture.capture_batch()
+                if not batch["active"] and (
+                    streaming is not None or time.monotonic() >= deadline
+                ):
+                    return
+                time.sleep(0.05)
+                continue
+
+            if preview_path != streaming:
+                streaming, last_modified = preview_path, None
+
             try:
                 path = Path(preview_path)
                 modified = path.stat().st_mtime_ns
@@ -477,6 +555,7 @@ def alignment_status():
     return jsonify({
         "ok": True,
         "feed": running,
+        "aligned_seconds": ALIGNED_SECONDS,
         "message": message if running else "",
         "aligned_for": (
             round(now - aligned_since, 2)
@@ -589,6 +668,42 @@ def scan():
         "live": round(result.live, 3),
         "thresholds": thresholds,
         "n_points": len(cloud),
+        "points": points,
+    })
+
+
+@app.route("/api/scan/test", methods=["POST"])
+def test_scan():
+    """Take one scan the way an access scan takes it, and report what came back.
+
+    This is the scanner test, and it is only worth anything if it tests the
+    scanner people actually use: it goes through :func:`capture_clouds`, the
+    same call `/api/scan` and enrollment both make, so it gets the same ROI
+    detection, the same harness and the same flags. It used to check that the
+    alignment camera opened, which told you nothing about the projector, the
+    decode or the point cloud.
+
+    It identifies nobody, decides nothing and records nothing -- a test
+    should not land in the access log or grant anyone entry.
+    """
+    if not scan_lock.acquire(blocking=False):
+        return api_error("The scanner is busy. Try again in a moment.", 409)
+
+    try:
+        cloud = capture_clouds(1, align=False)[0]
+        points = recognition.display_points(cloud)
+        found = recognition.face_found(cloud)
+
+    except (capture.ScannerError, recognition.PipelineError) as error:
+        return api_error(str(error), 503)
+
+    finally:
+        scan_lock.release()
+
+    return jsonify({
+        "ok": True,
+        "n_points": len(cloud),
+        "face_found": found,
         "points": points,
     })
 
@@ -707,9 +822,20 @@ def get_scan(scan_id):
 
 @app.route("/api/scanner", methods=["GET", "POST"])
 def scanner_settings():
-    """Which scanner runs; in placeholder mode, which synthetic person is in front of it."""
+    """Which scanner runs; in placeholder mode, which synthetic person is in front of it.
+
+    ``enroll_scans`` is how many separate captures enrolling one person takes.
+    The pages show it because the projector runs its whole pattern sequence
+    once per capture, and five sequences in a row looks like a scanner stuck
+    in a loop unless you were told to expect them.
+    """
     if not capture.PLACEHOLDER:
-        return jsonify({"ok": True, "placeholder": False, "mode": capture.MODE})
+        return jsonify({
+            "ok": True,
+            "placeholder": False,
+            "mode": capture.MODE,
+            "enroll_scans": recognition.enroll_scan_count(),
+        })
 
     try:
         if request.method == "POST":
@@ -720,6 +846,7 @@ def scanner_settings():
             "ok": True,
             "placeholder": True,
             "mode": capture.MODE,
+            "enroll_scans": recognition.enroll_scan_count(),
             "subject": capture.get_subject(),
             "subjects": capture.subjects(),
         })

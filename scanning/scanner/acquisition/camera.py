@@ -37,7 +37,8 @@ class Camera(object):
             # DirectShow uses 0.25 for manual exposure and 0.75 for automatic.
             self.capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
             self.capture.set(cv2.CAP_PROP_EXPOSURE, exposure)
-       
+        self.exposure = exposure
+
         # Set FPS wait time
         self.fps = fps
         self.SECONDS_PER_IMAGE = 1/fps
@@ -62,6 +63,29 @@ class Camera(object):
         self.dist = None
 
         self.isNewFrame = False
+
+    def set_exposure(self, exposure):
+        """Switch to manual exposure at ``exposure``, discarding stale frames.
+
+        DirectShow applies the change a frame or two later, so the caller must
+        not read the very next frame and assume it reflects the new setting;
+        :meth:`settle` waits that out.
+        """
+        self.capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+        applied = self.capture.set(cv2.CAP_PROP_EXPOSURE, exposure)
+        self.exposure = exposure
+        return bool(applied)
+
+    def settle(self, frames=4, timeout=2.0):
+        """Drop ``frames`` fresh frames so a new camera setting has taken hold."""
+        deadline = time.monotonic() + timeout
+        seen = 0
+        while seen < frames and time.monotonic() < deadline:
+            if self.get_frame() is not None:
+                seen += 1
+            else:
+                time.sleep(self.SECONDS_PER_IMAGE / 4)
+        return seen
 
     def update(self):
         """
