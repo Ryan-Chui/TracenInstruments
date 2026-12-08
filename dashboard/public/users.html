@@ -19,6 +19,12 @@
 <body>
 <div class="container py-4">
     <a href="/">← Back</a>
+
+    <button id="logoutButton"
+        class="btn btn-outline-danger float-right">
+        Logout
+    </button>
+
     <h1 class="my-3">Verified Users</h1>
 
     <form id="addForm" class="form-inline mb-3">
@@ -61,6 +67,10 @@ async function api(url, options) {
         headers: { "Content-Type": "application/json" },
         ...options,
     });
+    if (res.status === 401) {
+        window.location.href = "/login";
+        throw new Error("Admin session expired.");
+    }
     if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || "Request failed.");
@@ -159,6 +169,17 @@ async function removeUser(id) {
         loadUsers();
     } catch (e) { message.textContent = e.message; }
 }
+
+document.getElementById("logoutButton")
+    .addEventListener("click", async () => {
+        const response = await fetch("/api/logout", {
+            method: "POST"
+        });
+
+        if (response.ok) {
+            window.location.href = "/";
+        }
+    });
 
 document.getElementById("addForm").addEventListener("submit", async (e) => {
     e.preventDefault();
