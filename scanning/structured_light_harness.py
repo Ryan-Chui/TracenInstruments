@@ -38,6 +38,8 @@ from phase_shifting import (
 )
 
 APRILTAG_IDS = (0, 1, 2, 3)
+MAX_ADAPTIVE_DEPTH_BAND = 0.30
+MIN_FOREGROUND_PLANE_FRACTION = 0.05
 _window_support = True # False once OpenCV turns out to be a headless build
 
 
@@ -314,17 +316,39 @@ def create_hardware_devices(args, title, calibration=None):
         size=(args.projector_width, args.projector_height),
         fallback_x=args.projector_x,
     )
+    if args.projector_ready_file:
+        Path(args.projector_ready_file).touch()
+        print("PROJECTOR_READY", flush=True)
     camera = Camera(
         args.camera,
         width=args.width,
         height=args.height,
         fps=args.fps,
+        preview_file=getattr(args, "camera_preview_file", None),
+        preview_roi=getattr(args, "camera_roi", None),
     )
+    frame = None
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and frame is None:
+        frame = camera.get_frame()
+        wait_key(10)
+    if frame is None:
+        camera.stop_cam(preserve_projector=True)
+        projector.close()
+        raise RuntimeError("Could not obtain a frame from the scanner camera.")
+    actual_size = (frame.shape[1], frame.shape[0])
+    expected_size = (args.width, args.height)
+    if actual_size != expected_size:
+        camera.stop_cam(preserve_projector=True)
+        projector.close()
+        raise RuntimeError(
+            f"Camera returned {actual_size[0]}x{actual_size[1]}, but the "
+            f"scanner calibration expects {args.width}x{args.height}. "
+            "Check the camera mode and reconnect the camera if needed."
+        )
+    print(f"Scanner camera frame: {actual_size[0]}x{actual_size[1]}.")
     if not args.no_preview:
         cv2.namedWindow("Camera", cv2.WINDOW_NORMAL)
-    deadline = time.monotonic() + 3.0
-    while time.monotonic() < deadline and camera.get_frame() is None:
-        wait_key(10)
     return projector, camera
 
 
@@ -571,17 +595,31 @@ def run_phase_hardware(args, calibration):
         )
         if not np.any(valid_3d):
             raise RuntimeError("Phase decoding produced no valid 3D points.")
+        residuals = projector_reprojection_residuals(
+            points[:, valid_3d], proj_pts[valid_3d], triangulator
+        )
+        log_projector_reprojection("Phase", residuals)
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         write_ply(str(output_path), points[:, valid_3d])
         np.save(output_path.with_suffix(".phase_x.npy"), phase_x)
         np.save(output_path.with_suffix(".phase_y.npy"), phase_y)
+        np.save(
+            output_path.with_suffix(".projector_x.npy"),
+            projector_x.astype(np.float32),
+        )
+        np.save(
+            output_path.with_suffix(".projector_y.npy"),
+            projector_y.astype(np.float32),
+        )
+        np.save(output_path.with_suffix(".projector_valid.npy"), valid)
         print(
             f"Valid phase 3D points: {valid_3d.sum()}/{len(valid_3d)}; "
             f"depth range: {points[2, valid_3d].min():.3f}-"
             f"{points[2, valid_3d].max():.3f} m"
         )
         print(f"Point cloud written to {output_path}")
+        print("Final projector coordinates and decode mask saved beside the point cloud.")
         print("Phase note: twelve frames were used with coarse/fine phase unwrapping.")
     finally:
         camera.stop_cam()
@@ -604,11 +642,23 @@ def run_color_stripes_hardware(args, calibration):
         axis="y",
     )
     projector, camera = create_hardware_devices(args, "Color stripes", calibration)
+    camera_stopped = False
     try:
         roi_preview = np.zeros(
             (args.projector_height, args.projector_width), dtype=np.uint8
         )
         args.camera_roi = select_camera_roi(camera, projector, roi_preview, args)
+        if args.camera_roi is None:
+            print(f"Color-stripe camera ROI: full frame ({args.width}x{args.height}).")
+        else:
+            x, y, width, height = args.camera_roi
+            frame_area = args.width * args.height
+            roi_percent = 100.0 * width * height / frame_area
+            print(
+                "Color-stripe camera ROI: "
+                f"x={x}, y={y}, width={width}, height={height} "
+                f"({roi_percent:.1f}% of {args.width}x{args.height} frame)."
+            )
         captures = capture_color_frames(
             projector, camera, [pattern_x, pattern_y], args
         )
@@ -623,15 +673,40 @@ def run_color_stripes_hardware(args, calibration):
             captures[0], args.color_stripe_period, args.modulation_threshold
         )
         projector_y, mask_y = decode_color_stripes(
-            captures[1], args.color_stripe_period, args.modulation_threshold
+            captures[1],
+            args.color_stripe_period,
+            args.modulation_threshold,
+            normalize_channels=False,
         )
-        valid = mask_x & mask_y
+        decoded = mask_x & mask_y
+        decoded_count = int(decoded.sum())
+        print(
+            "Color-stripe decode coverage: "
+            f"x={int(mask_x.sum()):,}/{mask_x.size:,}, "
+            f"y={int(mask_y.sum()):,}/{mask_y.size:,}, "
+            f"both={decoded_count:,}/{decoded.size:,} camera pixels."
+        )
+        valid = decoded & projector_coordinate_mask(
+            projector_x,
+            projector_y,
+            args.projector_width,
+            args.projector_height,
+        )
+        print(
+            "Color-stripe correspondences inside projector bounds: "
+            f"{int(valid.sum()):,}/{decoded_count:,} jointly decoded pixels."
+        )
         ys, xs = np.nonzero(valid)
         cam_pts = np.column_stack((xs, ys)).astype(np.float32)
         proj_x = projector_x[ys, xs]
         proj_y = projector_y[ys, xs]
         proj_pts = np.column_stack((proj_x, proj_y)).astype(np.float32)
         roi = camera_roi_mask(cam_pts, args)
+        roi_count = int(roi.sum())
+        print(
+            f"Color-stripe pixels inside ROI: {roi_count:,}/{len(cam_pts):,} "
+            "jointly decoded pixels."
+        )
         cam_pts, proj_pts = cam_pts[roi], proj_pts[roi]
         if not len(cam_pts):
             raise RuntimeError("Color stripe decoding produced no valid ROI pixels.")
@@ -642,6 +717,18 @@ def run_color_stripes_hardware(args, calibration):
             & (points[2] > args.min_depth)
             & (points[2] < args.max_depth)
         )
+        total_roi_points = len(valid)
+        print(
+            f"Color-stripe points in depth range "
+            f"({args.min_depth:.3f}-{args.max_depth:.3f} m): "
+            f"{int(valid.sum()):,}/{total_roi_points:,}."
+        )
+        if not np.any(valid):
+            raise RuntimeError(
+                "No color-stripe points survived the configured depth range "
+                f"({args.min_depth:.3f}-{args.max_depth:.3f} m). Check the "
+                "camera resolution, ROI, and scanner calibration."
+            )
         if args.foreground_only and args.background_depth_tolerance is None:
             raise RuntimeError(
                 "--foreground-only requires --background-depth-tolerance."
@@ -649,8 +736,20 @@ def run_color_stripes_hardware(args, calibration):
         valid = filter_background_plane(
             points, cam_pts, valid, args, "color-stripe"
         )
+        print(
+            "Color-stripe points after background-plane filter: "
+            f"{int(valid.sum()):,}/{total_roi_points:,}."
+        )
         valid = filter_local_depth_outliers(points, cam_pts, valid, args)
+        print(
+            "Color-stripe points after local-outlier filter: "
+            f"{int(valid.sum()):,}/{total_roi_points:,}."
+        )
         valid = filter_depth_band(points, valid, args, "color-stripe")
+        print(
+            "Color-stripe points after depth-band filter: "
+            f"{int(valid.sum()):,}/{total_roi_points:,}."
+        )
         if not np.any(valid):
             raise RuntimeError("Calibration produced no valid color-stripe points.")
         output_path = Path(args.output)
@@ -662,8 +761,23 @@ def run_color_stripes_hardware(args, calibration):
         )
         print(f"Point cloud written to {output_path}")
         print("Two-shot RGB color-stripe reconstruction completed.")
+        if args.projector_finished_file:
+            camera.stop_cam(preserve_projector=True)
+            camera_stopped = True
+            projector.show(
+                np.zeros(
+                    (args.projector_height, args.projector_width, 3),
+                    dtype=np.uint8,
+                )
+            )
+            wait_key(50)
+            Path(args.projector_finished_file).touch()
+            release_path = Path(args.projector_finish_release_file)
+            while not release_path.exists():
+                wait_key(100)
     finally:
-        camera.stop_cam()
+        if not camera_stopped:
+            camera.stop_cam()
         projector.close()
 
 
@@ -707,6 +821,28 @@ def run_roi_detection(args):
         projector.close()
 
 
+def run_blank_projector(args):
+    projector = ProjectorWindow(
+        "Dashboard idle",
+        size=(args.projector_width, args.projector_height),
+        fallback_x=args.projector_x,
+    )
+    try:
+        projector.show(
+            np.zeros(
+                (args.projector_height, args.projector_width, 3),
+                dtype=np.uint8,
+            )
+        )
+        wait_key(50)
+        Path(args.projector_ready_file).touch()
+        release_path = Path(args.projector_release_file)
+        while not release_path.exists():
+            wait_key(100)
+    finally:
+        projector.close()
+
+
 def make_triangulator(args, calibration):
     return Triangulate(
         cam_size=(args.width, args.height),
@@ -718,6 +854,56 @@ def make_triangulator(args, calibration):
         proj_dist=calibration["proj_dist"],
         proj_R=calibration["proj_R"],
         proj_T=calibration["proj_T"],
+    )
+
+
+def projector_reprojection_residuals(points, projector_points, triangulator):
+    points = np.asarray(points, dtype=np.float64)
+    projector_points = np.asarray(projector_points, dtype=np.float64)
+    if points.ndim != 2 or points.shape[0] != 3:
+        raise ValueError("points must have shape (3, N).")
+    if projector_points.shape != (points.shape[1], 2):
+        raise ValueError("projector_points must have shape (N, 2).")
+
+    camera_points = points.T
+    valid = np.isfinite(camera_points).all(axis=1) & np.isfinite(
+        projector_points
+    ).all(axis=1)
+    residuals = np.full(projector_points.shape, np.nan, dtype=np.float64)
+    if not np.any(valid):
+        return residuals
+
+    rotation_vector, _ = cv2.Rodrigues(triangulator.proj_R)
+    projected, _ = cv2.projectPoints(
+        camera_points[valid],
+        rotation_vector,
+        triangulator.proj_T,
+        triangulator.proj_mtx,
+        triangulator.proj_dist,
+    )
+    residuals[valid] = projected.reshape(-1, 2) - projector_points[valid]
+    return residuals
+
+
+def log_projector_reprojection(label, residuals):
+    residuals = np.asarray(residuals, dtype=np.float64)
+    finite = residuals[np.isfinite(residuals).all(axis=1)]
+    if not len(finite):
+        raise RuntimeError(f"No finite {label.lower()} projector reprojection residuals.")
+
+    signed_median = np.median(finite, axis=0)
+    absolute = np.abs(finite)
+    absolute_median = np.median(absolute, axis=0)
+    absolute_p90 = np.percentile(absolute, 90, axis=0)
+    print(
+        f"{label} projector reprojection residual (px): "
+        f"signed median x/y={signed_median[0]:.2f}/{signed_median[1]:.2f}; "
+        f"absolute median x/y={absolute_median[0]:.2f}/{absolute_median[1]:.2f}; "
+        f"absolute p90 x/y={absolute_p90[0]:.2f}/{absolute_p90[1]:.2f}."
+    )
+    print(
+        "Projector X is constrained by the light-sheet triangulation; "
+        "the Y residual is the more informative consistency check."
     )
 
 
@@ -737,6 +923,17 @@ def camera_roi_mask(points, args):
         & (points[:, 0] < x + width)
         & (points[:, 1] >= y)
         & (points[:, 1] < y + height)
+    )
+
+
+def projector_coordinate_mask(projector_x, projector_y, width, height):
+    return (
+        np.isfinite(projector_x)
+        & np.isfinite(projector_y)
+        & (projector_x >= 0)
+        & (projector_x < width)
+        & (projector_y >= 0)
+        & (projector_y < height)
     )
 
 
@@ -766,12 +963,12 @@ def filter_background_plane(points, cam_pts, valid, args, label):
         x, y, width, height = 0, 0, args.width, args.height
     else:
         x, y, width, height = args.camera_roi
-    border = (
-        (cam_pts[:, 0] < x + width * 0.12)
-        | (cam_pts[:, 0] >= x + width * 0.88)
-        | (cam_pts[:, 1] < y + height * 0.12)
-        | (cam_pts[:, 1] >= y + height * 0.88)
+    side_border = (cam_pts[:, 0] < x + width * 0.12) | (
+        cam_pts[:, 0] >= x + width * 0.88
     )
+    top_border = cam_pts[:, 1] < y + height * 0.12
+    upper_side_border = side_border & (cam_pts[:, 1] < y + height * 0.60)
+    border = top_border | upper_side_border
     border_indices = np.flatnonzero(valid & border)
     if len(border_indices) < 20:
         raise RuntimeError(
@@ -782,42 +979,106 @@ def filter_background_plane(points, cam_pts, valid, args, label):
     design = np.column_stack(
         (background_points[:, 0], background_points[:, 1], np.ones(len(background_points)))
     )
-    coefficients, _, _, _ = np.linalg.lstsq(
-        design, background_points[:, 2], rcond=None
-    )
-    residuals = background_points[:, 2] - design @ coefficients
-    scale = max(float(np.median(np.abs(residuals))) * 2.5, 0.01)
-    inliers = np.abs(residuals) <= scale
-    if inliers.sum() < 10:
-        raise RuntimeError(f"Could not fit a stable {label} background plane.")
+    band = float(args.background_depth_tolerance)
+    fit_band = max(band, 0.01)
+    rng = np.random.default_rng(getattr(args, "seed", 0))
+    minimum_inliers = max(10, int(np.ceil(len(background_points) * 0.05)))
+    best_inliers = None
+    best_count = 0
+    for _ in range(256):
+        sample = rng.choice(len(background_points), 3, replace=False)
+        sample_design = design[sample]
+        if np.linalg.matrix_rank(sample_design) < 3:
+            continue
+        try:
+            coefficients = np.linalg.solve(
+                sample_design, background_points[sample, 2]
+            )
+        except np.linalg.LinAlgError:
+            continue
+        residuals = background_points[:, 2] - design @ coefficients
+        inliers = np.abs(residuals) <= fit_band
+        count = int(inliers.sum())
+        if count > best_count:
+            best_inliers = inliers
+            best_count = count
+
+    if best_inliers is None or best_count < minimum_inliers:
+        raise RuntimeError(
+            f"Could not robustly fit the {label} background plane: "
+            f"best fit had {best_count}/{len(background_points)} inliers."
+        )
+
+    inliers = best_inliers
+    for _ in range(3):
+        coefficients, _, _, _ = np.linalg.lstsq(
+            design[inliers], background_points[inliers, 2], rcond=None
+        )
+        residuals = background_points[:, 2] - design @ coefficients
+        refined = np.abs(residuals) <= fit_band
+        if refined.sum() < minimum_inliers:
+            raise RuntimeError(
+                f"Could not refine the {label} background plane: "
+                f"only {int(refined.sum())}/{len(background_points)} inliers remain."
+            )
+        if np.array_equal(refined, inliers):
+            inliers = refined
+            break
+        inliers = refined
     coefficients, _, _, _ = np.linalg.lstsq(
         design[inliers], background_points[inliers, 2], rcond=None
     )
+    residuals = background_points[:, 2] - design @ coefficients
+    inliers = np.abs(residuals) <= fit_band
+    if inliers.sum() < minimum_inliers:
+        raise RuntimeError(
+            f"Could not finalize the {label} background plane fit: "
+            f"{int(inliers.sum())}/{len(background_points)} inliers remain."
+        )
+    inlier_depths = background_points[inliers, 2]
     predicted = (
         coefficients[0] * points[0]
         + coefficients[1] * points[1]
         + coefficients[2]
     )
     difference = points[2] - predicted
-    band = args.background_depth_tolerance
     if args.foreground_only:
-        valid &= difference < -band
+        plane_valid = valid & (difference < -band)
     else:
-        valid &= np.abs(difference) > band
+        plane_valid = valid & (np.abs(difference) > band)
+    median_residual = float(np.median(np.abs(residuals[inliers])))
+    print(
+        f"{label.capitalize()} background-plane fit: "
+        f"{int(inliers.sum()):,}/{len(background_points):,} border inliers "
+        f"({100.0 * inliers.mean():.1f}%), median residual "
+        f"{median_residual:.3f} m."
+    )
+    if (
+        args.foreground_only
+        and plane_valid.sum() < valid.sum() * MIN_FOREGROUND_PLANE_FRACTION
+    ):
+        border_depth = float(np.median(background_points[:, 2]))
+        fallback_valid = valid & (points[2] < border_depth - band)
+        print(
+            f"{label.capitalize()} background plane retained only "
+            f"{int(plane_valid.sum()):,}/{int(valid.sum()):,} points; "
+            f"using ROI-border median depth {border_depth:.3f} m as fallback "
+            f"(+/-{band:.3f} m foreground margin). Retained "
+            f"{int(fallback_valid.sum()):,} points."
+        )
+        return fallback_valid
     print(
         f"Removed {label} points using a fitted background plane "
-        f"(border depth {background_points[:, 2].min():.3f}-"
-        f"{background_points[:, 2].max():.3f} m, ±{band:.3f} m band)."
+        f"(inlier depth {inlier_depths.min():.3f}-"
+        f"{inlier_depths.max():.3f} m, +/-{band:.3f} m band)."
     )
-    return valid
+    return plane_valid
 
 
 def filter_local_depth_outliers(points, cam_pts, valid, args):
     """Reject isolated depth spikes while preserving broad surface changes."""
     if args.depth_outlier_tolerance <= 0:
         return valid
-    depth = np.full((args.height, args.width), np.nan, dtype=np.float32)
-    present = np.zeros((args.height, args.width), dtype=np.float32)
     rounded = np.rint(cam_pts).astype(int)
     inside = (
         (rounded[:, 0] >= 0)
@@ -825,22 +1086,42 @@ def filter_local_depth_outliers(points, cam_pts, valid, args):
         & (rounded[:, 1] >= 0)
         & (rounded[:, 1] < args.height)
     )
-    indices = np.flatnonzero(inside)
-    depth[rounded[indices, 1], rounded[indices, 0]] = points[2, indices]
-    present[rounded[indices, 1], rounded[indices, 0]] = valid[indices].astype(
-        np.float32
-    )
-    finite_depths = depth[np.isfinite(depth)]
-    if not len(finite_depths):
+    indices = np.flatnonzero(inside & valid)
+    if not len(indices):
         return valid
-    fill_value = float(np.median(finite_depths))
-    filled = np.nan_to_num(depth, nan=fill_value).astype(np.float32)
-    local_median = cv2.medianBlur(filled, 5)
-    neighborhood = cv2.boxFilter(present, -1, (5, 5), normalize=False)
-    keep = np.abs(points[2] - local_median[rounded[:, 1], rounded[:, 0]]) <= (
-        args.depth_outlier_tolerance
+    depth = np.full((args.height, args.width), np.nan, dtype=np.float32)
+    depth[rounded[indices, 1], rounded[indices, 0]] = points[2, indices]
+
+    point_x = rounded[indices, 0]
+    point_y = rounded[indices, 1]
+    neighbors = np.full((len(indices), 25), np.nan, dtype=np.float32)
+    column = 0
+    for offset_y in range(-2, 3):
+        for offset_x in range(-2, 3):
+            neighbor_x = point_x + offset_x
+            neighbor_y = point_y + offset_y
+            in_frame = (
+                (neighbor_x >= 0)
+                & (neighbor_x < args.width)
+                & (neighbor_y >= 0)
+                & (neighbor_y < args.height)
+            )
+            point_indices = np.flatnonzero(in_frame)
+            neighbors[point_indices, column] = depth[
+                neighbor_y[point_indices], neighbor_x[point_indices]
+            ]
+            column += 1
+
+    neighbor_count = np.isfinite(neighbors).sum(axis=1)
+    local_median = np.nanmedian(neighbors, axis=1)
+    keep = np.zeros(len(valid), dtype=bool)
+    keep[indices] = (
+        (neighbor_count >= 5)
+        & (
+            np.abs(points[2, indices] - local_median)
+            <= args.depth_outlier_tolerance
+        )
     )
-    keep &= neighborhood[rounded[:, 1], rounded[:, 0]] >= 5
     return valid & keep
 
 
@@ -850,11 +1131,12 @@ def filter_depth_band(points, valid, args, label):
     depths = points[2, valid]
     center = float(np.median(depths))
     spread = float(np.median(np.abs(depths - center)))
-    allowed = max(args.depth_band_tolerance, spread * 4.0)
+    adaptive_band = min(spread * 4.0, MAX_ADAPTIVE_DEPTH_BAND)
+    allowed = max(args.depth_band_tolerance, adaptive_band)
     keep = np.abs(points[2] - center) <= allowed
     print(
         f"Limited {label} Z depth around {center:.3f} m "
-        f"to ±{allowed:.3f} m."
+        f"to +/-{allowed:.3f} m."
     )
     return valid & keep
 
@@ -968,6 +1250,7 @@ def parse_args():
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--camera-preview-file")
     parser.add_argument(
         "--projector-settle",
         type=float,
@@ -1025,6 +1308,23 @@ def parse_args():
         help="Release a held black projector window when this file appears.",
     )
     parser.add_argument(
+        "--blank-projector",
+        action="store_true",
+        help="Show a fullscreen black projector image until released.",
+    )
+    parser.add_argument(
+        "--projector-ready-file",
+        help="Signal that the persistent blank projector window is ready.",
+    )
+    parser.add_argument(
+        "--projector-finished-file",
+        help="Signal that scanning is complete and the projector is showing black.",
+    )
+    parser.add_argument(
+        "--projector-finish-release-file",
+        help="Release the scan projector after the idle blank is ready.",
+    )
+    parser.add_argument(
         "--auto-capture",
         action="store_true",
         help="Capture each pattern automatically --projector-settle seconds after "
@@ -1070,7 +1370,11 @@ def parse_args():
         "--depth-band-tolerance",
         type=float,
         default=0.20,
-        help="Keep points within this robust Z-depth band around the median (m).",
+        help=(
+            "Minimum Z-depth half-band around the median (m); expands to "
+            "four median absolute deviations, with adaptive expansion capped "
+            "at 0.30 m."
+        ),
     )
     parser.add_argument("--period", type=int, default=24)
     parser.add_argument("--fringe-order", type=int, default=0, help=argparse.SUPPRESS)
@@ -1147,12 +1451,23 @@ def parse_args():
         parser.error("--hold-projector requires --roi-only.")
     if args.hold_projector and not args.projector_release_file:
         parser.error("--hold-projector requires --projector-release-file.")
+    if args.blank_projector and not args.projector_release_file:
+        parser.error("--blank-projector requires --projector-release-file.")
+    if args.blank_projector and not args.projector_ready_file:
+        parser.error("--blank-projector requires --projector-ready-file.")
+    if bool(args.projector_finished_file) != bool(args.projector_finish_release_file):
+        parser.error(
+            "--projector-finished-file and --projector-finish-release-file "
+            "must be used together."
+        )
     return args
 
 
 if __name__ == "__main__":
     arguments = parse_args()
-    if arguments.roi_only:
+    if arguments.blank_projector:
+        run_blank_projector(arguments)
+    elif arguments.roi_only:
         if not (arguments.hardware or arguments.simulate):
             raise SystemExit("--roi-only requires --hardware or --simulate.")
         try:

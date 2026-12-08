@@ -6,7 +6,16 @@ import cv2
 import numpy as np
 
 class Camera(object):
-    def __init__(self, src=0, width=1920, height=1080, fps=30, exposure=None):
+    def __init__(
+        self,
+        src=0,
+        width=1920,
+        height=1080,
+        fps=30,
+        exposure=None,
+        preview_file=None,
+        preview_roi=None,
+    ):
         # Pick the capture backend for this OS (DirectShow only exists on Windows)
         if sys.platform == 'darwin':
             backend = cv2.CAP_AVFOUNDATION
@@ -17,11 +26,14 @@ class Camera(object):
         self.capture = cv2.VideoCapture(src, backend)
         if not self.capture.isOpened():
             raise RuntimeError(f"Could not open camera {src}. Check the camera index and the app's camera permission.")
+        self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M', 'J', 'P', 'G'))
         self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.capture.set(cv2.CAP_PROP_FPS, fps)
-        self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M', 'J', 'P', 'G'))
-        if exposure is not None:
+        if exposure is None and sys.platform.startswith('win'):
+            # DirectShow keeps manual exposure state across VideoCapture handles.
+            self.capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+        elif exposure is not None:
             # DirectShow uses 0.25 for manual exposure and 0.75 for automatic.
             self.capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
             self.capture.set(cv2.CAP_PROP_EXPOSURE, exposure)
@@ -30,6 +42,14 @@ class Camera(object):
         self.fps = fps
         self.SECONDS_PER_IMAGE = 1/fps
         self.WAIT_MS = int(self.SECONDS_PER_IMAGE * 1000)
+        self.preview_file = os.fspath(preview_file) if preview_file else None
+        self.preview_roi = tuple(preview_roi) if preview_roi is not None else None
+        self.preview_temp_file = (
+            self.preview_file + ".tmp" if self.preview_file else None
+        )
+        self.preview_frame_count = 0
+        self.preview_error = None
+        self.preview_interval = max(1, int(fps / 10))
         
         # Start frame retrieval thread
         self.thread_active = True
@@ -48,10 +68,41 @@ class Camera(object):
         Update current frame  
         """
         while self.thread_active:
+            frame_started = time.monotonic()
             if self.capture.isOpened():
                 (self.status, self.frame) = self.capture.read()
                 self.isNewFrame = True
-            time.sleep(self.SECONDS_PER_IMAGE)
+                if self.preview_file and self.status and self.frame is not None:
+                    self.preview_frame_count += 1
+                    if self.preview_frame_count % self.preview_interval == 0:
+                        self._write_preview_frame(self.frame)
+            remaining = self.SECONDS_PER_IMAGE - (
+                time.monotonic() - frame_started
+            )
+            if remaining > 0:
+                time.sleep(remaining)
+
+    def _write_preview_frame(self, frame):
+        try:
+            preview_frame = frame
+            if self.preview_roi is not None:
+                x, y, width, height = self.preview_roi
+                preview_frame = frame[y : y + height, x : x + width]
+                if preview_frame.size == 0:
+                    raise ValueError("The scanner preview ROI is outside the camera frame.")
+            encoded, image = cv2.imencode(
+                ".jpg",
+                cv2.flip(preview_frame, 1),
+                [int(cv2.IMWRITE_JPEG_QUALITY), 75],
+            )
+            if not encoded:
+                return
+            with open(self.preview_temp_file, "wb") as preview:
+                preview.write(image.tobytes())
+            os.replace(self.preview_temp_file, self.preview_file)
+        except (OSError, ValueError, cv2.error) as error:
+            if self.preview_error is None:
+                self.preview_error = error
     
     def get_frame(self):
         """
@@ -99,6 +150,12 @@ class Camera(object):
         """
         self.thread_active = False
         self.capture.release()
+        thread = getattr(self, "thread", None)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1)
+        preview_error = getattr(self, "preview_error", None)
+        if preview_error is not None:
+            print(f"Scanner camera preview could not be updated: {preview_error}")
         if preserve_projector:
             try:
                 cv2.destroyWindow("Camera")

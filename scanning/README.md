@@ -82,10 +82,12 @@ python .\structured_light_harness.py --hardware `
   --stereo-calibration .\data\calib_results\my_stereo
 ```
 
-Press `Space` in the camera window to capture. The calibration resolution
-arguments must match the resolution used when the projector intrinsics were
-calibrated; if the projector is currently run at another resolution, pass the
-original dimensions with `--projector-calibration-width` and
+Press `Space` in the camera window to capture. `--width` and `--height` must
+match the camera calibration and the actual frame size the camera delivers;
+startup reports and rejects a mismatch rather than applying an ROI in the
+wrong coordinate space. Projector dimensions are separate. If the projector
+is currently run at another resolution, pass its original calibration
+dimensions with `--projector-calibration-width` and
 `--projector-calibration-height`. The projector must be extended rather than
 mirrored, and the camera/projector must not move after calibration.
 
@@ -117,11 +119,10 @@ python .\structured_light_harness.py --hardware --algorithm dots `
   --output .\data\point_clouds\dots_foreground.ply
 ```
 
-The harness fits a sloped background plane from points near the ROI border and
-keeps only points at least 5 cm closer to the local background depth. This
-handles walls that appear at different depths on the left and right sides of
-the image. Keep a visible strip of wall around the subject when selecting the
-ROI.
+The harness fits a sloped background plane from the top and upper side borders
+of the ROI, keeping points at least 5 cm closer to the local background depth.
+It avoids the lower border because a subject's shoulders can overlap it. Keep
+a visible strip of wall above and beside the subject when selecting the ROI.
 
 The hardware run writes valid triangulated positions to
 `data/point_clouds/coded_dots.ply` by default. The PLY contains geometry only,
@@ -144,6 +145,12 @@ sets the absolute location, while the default 64-pixel fine phase improves
 depth precision. Adjust the fine periods with `--phase-fine-period-x` and
 `--phase-fine-period-y`.
 
+Phase scans report projector-coordinate reprojection residuals in pixels.
+Projector X is constrained by the light-sheet triangulation, so the Y residual
+is the more informative consistency check. Alongside the PLY, the harness
+saves the final unwrapped projector coordinates as `.projector_x.npy` and
+`.projector_y.npy`, plus `.projector_valid.npy` for the decode-validity mask.
+
 For an experimental two-shot RGB color-stripe scan, use:
 
 ```powershell
@@ -158,16 +165,21 @@ requires the color ELP camera and is more geometrically complete than the
 single-axis version, though it remains more sensitive to color-channel
 calibration and motion than monochrome multi-frame phase shifting.
 
-The color-stripe decoder applies robust per-channel normalization to reduce
-camera white-balance and projector color-gain errors. It also rejects isolated
-depth spikes using a local 5x5 depth-consistency check. Adjust
+The color-stripe decoder applies robust per-channel normalization to the
+horizontal pattern. The vertical pattern spans only part of its phase cycle,
+so it is decoded without that normalization to avoid distorting projector-row
+coordinates. Decoded correspondences outside the active projector dimensions
+are rejected. The pipeline also rejects isolated depth spikes using a local
+5x5 depth-consistency check against valid neighboring points only. Adjust
 `--depth-outlier-tolerance` if valid sharp edges are being removed or noise
 remains.
 
 Color-stripe output also applies a robust Z-depth band around the median
-foreground depth. The default band is ±20 cm; reduce it with
-`--depth-band-tolerance 0.10` to suppress stronger depth smearing, or increase
-it if the subject's valid depth range is being clipped.
+foreground depth. The default minimum half-band is ±20 cm; adaptive expansion
+to four median absolute deviations is capped at ±30 cm to limit depth smear.
+An explicitly larger `--depth-band-tolerance` is still respected. Set
+`--depth-band-tolerance 0.10` for a narrower minimum, or increase it if the
+subject's valid depth range is being clipped.
 
 To keep only points in front of a wall or other background surface, use the
 same border-based depth filter as the other hardware modes:
@@ -180,6 +192,10 @@ python .\structured_light_harness.py --hardware --algorithm color_stripes `
 
 Leave a strip of background visible around the subject inside the selected
 ROI so the background depth can be estimated.
+If the fitted plane would retain fewer than 5% of depth-valid points, the
+harness logs that it is falling back to the ROI-border median depth. This
+avoids near-empty scans when a plane fit extrapolates badly, though the
+fallback can retain more background than a reliable plane fit.
 
 By default, hardware mode projects four AprilTags on a solid dark background
 (without scan stripes), detects them in the camera image, and automatically

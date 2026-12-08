@@ -189,8 +189,6 @@ try {
     window.addEventListener("beforeunload", () => {
         if (roiDetectionActive) {
             navigator.sendBeacon("/api/roi/cancel");
-        } else {
-            navigator.sendBeacon("/api/roi/release");
         }
     });
 

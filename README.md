@@ -44,8 +44,8 @@ The scripts use paths relative to `scanning/`, so run them from there:
 
 ```bash
 cd scanning
-python calibration/1-calibrate_camera.py --camera 1   # ELP intrinsics from ChArUco photos (print calibration/charuco.pdf)
-python calibration/2-calibrate_projcam.py             # projector + camera-projector stereo calibration
+python calibration/1-calibrate_camera.py --camera 0 --width 1280 --height 720 --fps 30 --exposure -7
+python calibration/2-calibrate_projcam.py --camera 0 --fps 30 --exposure -7 --projector-width 1280 --projector-height 720 --projector-x 1920
 python structured_light_harness.py --hardware --algorithm color_stripes \
     --output ./data/point_clouds/color_stripes.ply    # one color-stripe scan (SPACE captures each pattern)
 ```

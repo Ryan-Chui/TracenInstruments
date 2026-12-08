@@ -5,7 +5,7 @@ The bridge between the dashboard and the recognition pipeline (generate_data/fac
     recognition.load()                            # model + gallery (slow the first time: torch)
     n = recognition.enroll(user_id, name, clouds) # template from 5 scans -> database
     result = recognition.identify(cloud)          # 1:N, a faceid.gallery.Result
-    points = recognition.display_points(cloud)    # face crop for the 3D viewer
+    points = recognition.display_points(cloud)    # full scan for the 3D viewer
 
 A cloud is what the scanner gives: an (N, 3) array in meters, camera frame
 (x right, y down, z away from the camera). faceid preprocesses it the same way
@@ -194,11 +194,25 @@ def identify(cloud):
 
 # display
 
+def _format_display_points(cloud, limit, seed):
+    pts = np.asarray(cloud, np.float64)
+    pts = pts[np.isfinite(pts).all(1)]
+    if len(pts) == 0:
+        return []
+    if len(pts) > limit:
+        pts = pts[np.random.default_rng(seed).choice(len(pts), limit, replace=False)]
+    view = np.stack([pts[:, 0], pts[:, 2], -pts[:, 1]], 1) * 1000
+    return np.round(view, 1).tolist()
+
+
 def display_points(cloud, limit=MAX_DISPLAY_POINTS, seed=0):
+    """Full finite scan for the dashboard's viewer, capped to keep its JSON small."""
+    return _format_display_points(cloud, limit, seed)
+
+
+def display_face_points(cloud, limit=MAX_DISPLAY_POINTS, seed=0):
     """
-    Points for the dashboard's 3D viewer: the face crop the model looks at (the
-    whole cloud if no face is found), at most `limit` points, as [x, y, z] in
-    millimeters with x right, y away from the camera, z up (the viewer draws z up).
+    Nose-centered face crop for focused viewing, in viewer-frame millimeters.
     """
     from facesim.pointcloud import preprocess_face
     pts = np.asarray(cloud, np.float64)
@@ -211,7 +225,4 @@ def display_points(cloud, limit=MAX_DISPLAY_POINTS, seed=0):
         pts = face if len(face) else pts
     except ValueError:
         pass
-    if len(pts) > limit:
-        pts = pts[np.random.default_rng(seed).choice(len(pts), limit, replace=False)]
-    view = np.stack([pts[:, 0], pts[:, 2], -pts[:, 1]], 1) * 1000 # camera frame -> viewer frame, mm
-    return np.round(view, 1).tolist()
+    return _format_display_points(pts, limit, seed)

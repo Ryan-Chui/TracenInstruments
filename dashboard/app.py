@@ -91,6 +91,8 @@ def open_camera():
     if camera.isOpened():
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+        if sys.platform.startswith("win"):
+            camera.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
     return camera
 
 
@@ -130,11 +132,12 @@ def crop_alignment_frame(frame):
 
 
 def capture_clouds(count):
-    """Take `count` 3D scans with the camera feed stopped."""
+    """Scan with the dashboard feed paused so the scanner can own the camera."""
     stop_camera_feed()
 
     try:
         if not capture.PLACEHOLDER and capture.get_camera_roi() is None:
+            capture.release_projector_blank()
             roi = capture.detect_roi()
             if roi is None:
                 raise capture.ScannerError("ROI detection did not return a scan area.")
@@ -315,6 +318,45 @@ def roi_video_feed():
     )
 
 
+@app.route("/api/scan_feed")
+def scan_video_feed():
+    """Stream frames published by the scanner process during an active scan."""
+    def frames():
+        deadline = time.monotonic() + 15.0
+        preview_path = None
+        while time.monotonic() < deadline:
+            preview_path = capture.get_scan_preview_path()
+            if preview_path is not None:
+                break
+            time.sleep(0.05)
+        if preview_path is None:
+            return
+
+        last_modified = None
+        while capture.get_scan_preview_path() == preview_path:
+            try:
+                path = Path(preview_path)
+                modified = path.stat().st_mtime_ns
+                if modified != last_modified:
+                    image = path.read_bytes()
+                    last_modified = modified
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n\r\n"
+                        + image
+                        + b"\r\n"
+                    )
+            except FileNotFoundError:
+                pass
+            time.sleep(0.05)
+
+    return Response(
+        frames(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.route("/health")
 def health():
     camera = None
@@ -429,10 +471,10 @@ def cancel_roi():
 
 
 @app.route("/api/roi/release", methods=["POST"])
-def release_roi_projector():
-    """Close the held black projector window after face alignment."""
+def keep_projector_blank():
+    """Keep older dashboard pages compatible with the persistent blank screen."""
     try:
-        capture.release_projector_blank()
+        capture.start_projector_blank()
     except capture.ScannerError as error:
         return api_error(str(error), 503)
     return jsonify({"ok": True})
@@ -650,6 +692,11 @@ if __name__ == "__main__":
     CAMERA_INDEX = arguments.camera
     capture.configure(arguments.scanner, arguments.camera)
     print(f"Scanner: {arguments.scanner}, camera {arguments.camera}")
+
+    try:
+        capture.start_projector_blank()
+    except capture.ScannerError as error:
+        app.logger.error("Could not start the idle projector blank: %s", error)
 
     detector_started = time.perf_counter()
     app.logger.info("Loading the face-alignment detector")

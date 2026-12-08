@@ -15,6 +15,8 @@ python dashboard/app.py          # add --scanner simulated or --scanner placehol
 
 Open http://127.0.0.1:3000. Flask serves the pages in `public/`, the camera
 feed, and the API. There is no separate Node server anymore.
+During a hardware scan, the dashboard switches to frames published by the
+scanner's camera process and clears the preview when capture finishes.
 
 ## Face alignment
 
@@ -48,11 +50,11 @@ calibration code).
 
 - **Start Scan** first projects a tag-only target and detects the scan ROI.
   The detector's live camera preview appears in the dashboard, and **Stop Scan**
-  cancels detection. After detection succeeds, the same view switches to face
-  alignment while a fullscreen black frame stays on the projector. Once the
-  face has stayed aligned for 1 second, the scanner captures the color-stripe
-  patterns inside that ROI, draws the point cloud, and shows the verification
-  result.
+  cancels detection. The projector stays fullscreen and black while the dashboard
+  is idle and during face alignment; it shows ROI tags or scan stripes only while
+  those patterns are being used. Once the face has stayed aligned for 1 second,
+  the scanner captures the color-stripe patterns inside that ROI, draws the point
+  cloud, and shows the verification result.
 - **Adjust Verified Users** adds a person and enrolls their face from 5 scans
   taken in one sitting (Add and scan face), re-scans a face, or removes a
   person together with their template and saved scans.
@@ -126,8 +128,9 @@ Flask serves these next to the pages.
 | GET | `/api/alignment` | how long the face in the camera feed has been aligned |
 | POST | `/api/roi` | detect the scan area before starting face alignment |
 | GET | `/api/roi_feed` | live camera preview while scan-area detection is running |
+| GET | `/api/scan_feed` | live camera preview while a 3D scan is running |
 | POST | `/api/roi/cancel` | cancel current scan-area detection |
-| POST | `/api/roi/release` | close the black projector frame after alignment |
+| POST | `/api/roi/release` | keep the idle black projector window active (legacy client compatibility) |
 | POST | `/api/scan` | take a 3D scan and identify it: decision, scores, points for the viewer |
 | GET | `/api/users` | users and whether their face is enrolled |
 | POST | `/api/users` | `{name, role}`: add a user and enroll their face |

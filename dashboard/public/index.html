@@ -1045,16 +1045,7 @@ beginButton.addEventListener("click", async () => {
 
         stopButton.addEventListener("click", () => stopScan());
 
-        function releaseProjectorBlank() {
-            return fetch("/api/roi/release", { method: "POST" }).then(async (response) => {
-                const result = await response.json().catch(() => ({}));
-                if (!response.ok || !result.ok) {
-                    throw new Error(result.error || "Could not close the projector blank.");
-                }
-            });
-        }
-
-        function stopScan(message = "Scan stopped.", releaseProjector = true) {
+        function stopScan(message = "Scan stopped.") {
             const cancelRoi = roiDetecting;
             roiDetecting = false;
             scanning = false;
@@ -1072,11 +1063,6 @@ beginButton.addEventListener("click", async () => {
             if (cancelRoi) {
                 fetch("/api/roi/cancel", { method: "POST" }).catch((error) => {
                     console.error("Could not cancel ROI detection:", error);
-                });
-            } else if (releaseProjector) {
-                releaseProjectorBlank().catch((error) => {
-                    console.error("Could not release projector blank:", error);
-                    status.textContent = error.message;
                 });
             }
         }
@@ -1105,13 +1091,21 @@ beginButton.addEventListener("click", async () => {
         }
 
         async function captureScan() {
-            // Closing the feed frees the camera for the 3D scanner.
-            stopScan("Face aligned. Automatically capturing both scan photos...", false);
+            scanning = false;
+            roiDetecting = false;
+            scanRun++;
+            cameraFeed.src = "";
+            cameraFeed.style.display = "block";
+            cameraFeed.alt = "Live scanner camera feed during capture";
+            cameraFeedMessage.textContent = "Connecting to scanner camera…";
+            cameraFeedMessage.hidden = false;
+            cameraFeed.src = "/api/scan_feed?t=" + Date.now();
+            stopButton.disabled = true;
             beginButton.disabled = true;
+            status.textContent = "Face aligned. Automatically capturing both scan photos...";
             showVerification(null, "Verifying...");
 
             try {
-                await releaseProjectorBlank();
                 const response = await fetch("/api/scan", { method: "POST" });
                 const result = await response.json().catch(() => ({}));
 
@@ -1129,6 +1123,9 @@ beginButton.addEventListener("click", async () => {
                 showVerification(null, "");
 
             } finally {
+                cameraFeed.src = "";
+                cameraFeed.style.display = "none";
+                cameraFeedMessage.hidden = true;
                 beginButton.disabled = false;
             }
         }
@@ -1162,8 +1159,6 @@ beginButton.addEventListener("click", async () => {
             cameraFeed.src = "";
             if (roiDetecting) {
                 navigator.sendBeacon("/api/roi/cancel");
-            } else {
-                navigator.sendBeacon("/api/roi/release");
             }
         });
 

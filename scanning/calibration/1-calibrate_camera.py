@@ -56,6 +56,12 @@ def run(args):
         ret = False
         og_frame = None
 
+        cv2.namedWindow('frame', cv2.WINDOW_AUTOSIZE)
+        print(
+            'Click the camera preview to focus it. '
+            'Keys: c = capture, d = toggle undistorted preview, '
+            'k = calibrate, q = quit.'
+        )
         while True:
             frame = cam.get_frame()
 
@@ -68,19 +74,40 @@ def run(args):
                     frame = cam.remove_dist(frame)
 
                 resized_frame = cv2.resize(frame, (960, 540))
+                cv2.putText(
+                    resized_frame,
+                    'c capture | d undistort | k calibrate | q quit',
+                    (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (0, 255, 255),
+                    2,
+                    cv2.LINE_AA,
+                )
                 cv2.imshow('frame', resized_frame)
 
-            keyPressed = cv2.waitKey(1)
-            if keyPressed == ord('q'):
+            key_code = cv2.waitKey(1)
+            key_pressed = (
+                chr(key_code & 0xFF).lower() if key_code >= 0 else ''
+            )
+            if key_pressed in ('q', '\x1b'):
                 break
-            if keyPressed == ord('d'):
+            if key_pressed == 'd':
                 remove_dist = not remove_dist
-            if keyPressed == ord('c') and og_frame is not None:
+            if key_pressed == 'c':
+                if og_frame is None:
+                    print('No camera frame is available yet.')
+                    continue
                 n = 0
                 while os.path.exists(os.path.join(args.images, f'calibrate_{n}.jpg')):
                     n += 1
-                cv2.imwrite(os.path.join(args.images, f'calibrate_{n}.jpg'), og_frame)
-            if keyPressed == ord('k'):
+                image_path = os.path.join(args.images, f'calibrate_{n}.jpg')
+                if not cv2.imwrite(image_path, og_frame):
+                    raise RuntimeError(
+                        f'Could not save calibration image: {image_path}'
+                    )
+                print(f'Saved calibration image: {os.path.abspath(image_path)}')
+            if key_pressed == 'k':
                 image_count = len(
                     [
                         name for name in os.listdir(args.images)
@@ -98,6 +125,7 @@ def run(args):
                 cam.dist = cam_dist
                 np.save(os.path.join(args.results, 'cam_mtx.npy'), cam_mtx)
                 np.save(os.path.join(args.results, 'cam_dist.npy'), cam_dist)
+                print(f'Camera calibration saved to {os.path.abspath(args.results)}')
     finally:
         if cam is not None:
             cam.stop_cam()

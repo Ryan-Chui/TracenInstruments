@@ -23,6 +23,10 @@ def parse_args():
                         help='Projector input width (default: 1280).')
     parser.add_argument('--projector-height', type=int, default=720,
                         help='Projector input height (default: 720).')
+    parser.add_argument('--camera', type=int, default=1,
+                        help='Camera index (default: 1).')
+    parser.add_argument('--fps', type=int, default=20,
+                        help='Requested camera frame rate (default: 20).')
     parser.add_argument('--projector-x', type=int, default=1920,
                         help='Projector window x-position on Windows (default: 1920).')
     parser.add_argument('--exposure', type=float, default=None,
@@ -31,7 +35,10 @@ def parse_args():
                         help='Gray level for the projected grid background (0-255, default: 200).')
     parser.add_argument('--circle-radius', type=int, default=15,
                         help='Projected circle radius in input pixels (default: 15).')
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.fps < 1:
+        parser.error('--fps must be at least 1.')
+    return args
 
 
 # SETTINGS
@@ -85,6 +92,8 @@ def next_image_path(folder):
 
 if __name__ == '__main__':
     args = parse_args()
+    cam_src = args.camera
+    cam_fps = args.fps
     for folder in (image_folder, proj_result_folder, result_folder):
         os.makedirs(folder, exist_ok=True)
 
