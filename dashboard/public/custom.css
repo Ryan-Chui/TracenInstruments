@@ -100,3 +100,214 @@ body {
 .placeholder-scanner select {
   width: auto;
 }
+
+/* Shared accent colors */
+
+:root,
+[data-theme="light"] {
+    --accent: #02a332;
+    --btn-bg: #ffffff;
+}
+
+[data-theme="dark"] {
+    --accent: #0dd92f;
+    --btn-bg: #14181f;
+}
+
+[data-theme="gray"] {
+    --accent: #0c820e;
+    --btn-bg: #c4c8ce;
+}
+
+/* Admin pages */
+
+.admin-page {
+    margin: 0;
+    min-height: 100vh;
+    font-family: Arial, Helvetica, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+}
+
+.admin-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 20px 40px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+}
+
+.admin-brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: var(--text);
+    text-decoration: none;
+    font-size: 24px;
+    font-weight: 600;
+}
+
+.admin-brand img {
+    width: 55px;
+    height: auto;
+}
+
+.admin-brand:hover {
+    color: var(--text);
+    text-decoration: none;
+}
+
+.admin-container {
+    max-width: 1100px;
+    margin: auto;
+    padding: 40px 24px;
+}
+
+.admin-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px;
+    margin-bottom: 24px;
+    box-shadow: 0 5px 15px rgba(0, 0, 0, 0.06);
+}
+
+.login-container {
+    max-width: 480px;
+    margin: 60px auto;
+    padding: 0 20px;
+}
+
+.admin-back {
+    display: inline-block;
+    color: var(--muted);
+    margin-bottom: 24px;
+}
+
+.admin-back:hover {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+/* Angular buttons */
+
+.admin-action {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    min-height: 52px;
+    padding: 14px 24px;
+    border: none;
+    background: var(--accent);
+    color: var(--text);
+    font-family: "Orbitron", "Segoe UI", sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    cursor: pointer;
+    clip-path: polygon(
+        0 0, calc(100% - 18px) 0,
+        100% 18px, 100% 100%,
+        18px 100%, 0 calc(100% - 18px)
+    );
+}
+
+.admin-action::before {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    z-index: -1;
+    background: var(--btn-bg);
+    clip-path: inherit;
+    transition: background 0.2s ease;
+}
+
+.admin-action:hover::before {
+    background: var(--accent);
+}
+
+.admin-action:hover {
+    color: var(--btn-bg);
+}
+
+.admin-action:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Form controls */
+
+.admin-page .form-control {
+    min-height: 46px;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+}
+
+.admin-page .form-control:focus {
+    background: var(--surface-2);
+    color: var(--text);
+    border-color: var(--accent);
+    box-shadow: none;
+}
+
+.admin-page .form-control::placeholder {
+    color: var(--muted);
+}
+
+.admin-page :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+
+/* Enrollment status */
+
+.enrolled-status {
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.pending-status {
+    color: var(--muted);
+}
+
+.admin-page .table th {
+    background: var(--surface-2);
+}
+
+.admin-page .table td {
+    vertical-align: middle;
+}
+
+.admin-page .btn-outline-primary {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.admin-page .btn-outline-primary:hover {
+    background: var(--accent);
+    color: var(--btn-bg);
+}
+
+@media (max-width: 600px) {
+    .admin-header {
+        padding: 16px;
+    }
+
+    .admin-brand {
+        font-size: 18px;
+    }
+
+    .admin-container {
+        padding: 24px 16px;
+    }
+
+    .admin-card {
+        padding: 20px;
+    }
+}
