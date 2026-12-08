@@ -1,4 +1,4 @@
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, redirect, request, session
 import argparse
 import os
 import sys
@@ -13,9 +13,21 @@ import capture
 import database
 import recognition
 
+from werkzeug.security import check_password_hash
+from datetime import timedelta
+
 # Flask serves everything: the pages and scripts in public/, the camera
 # feed, and the API. Run this one file and open http://127.0.0.1:3000.
 app = Flask(__name__, static_folder="public", static_url_path="")
+app.config.update(
+    SECRET_KEY=os.environ.get("SESSION_SECRET"),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(minutes=30)
+)
+
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME")
+ADMIN_PASSWORD_HASH = os.environ.get("ADMIN_PASSWORD_HASH")
 HOST = "127.0.0.1"
 PORT = 3000 # not 5000: macOS uses port 5000 for AirPlay Receiver
 CAMERA_INDEX = 0 # the alignment feed's camera; set from --camera in main
@@ -51,6 +63,19 @@ class ScanFailed(Exception):
 def api_error(message, status):
     return jsonify({"ok": False, "error": message}), status
 
+@app.before_request
+def require_admin():
+    path = request.path
+
+    if path in ("/users", "/users.html"):
+        if not session.get("is_admin"):
+            return redirect("/login")
+
+    if path == "/api/users" or path.startswith("/api/users/"):
+        if not session.get("is_admin"):
+            return jsonify({
+                "error": "Unauthorized"
+            }), 401
 
 def update_alignment(message):
     """Record the latest alignment message from the camera feed."""
@@ -270,6 +295,48 @@ def index():
 @app.route("/users")
 def users():
     return app.send_static_file("users.html")
+
+@app.route("/login")
+def login():
+    if session.get("is_admin"):
+        return redirect("/users")
+
+    return app.send_static_file("login.html")
+
+
+@app.route("/api/login", methods=["POST"])
+def admin_login():
+    body = request.get_json(silent=True) or {}
+
+    username = body.get("username", "")
+    password = body.get("password", "")
+
+    if not ADMIN_USERNAME or not ADMIN_PASSWORD_HASH or not app.secret_key:
+        return jsonify({
+            "error": "Admin authentication is not configured."
+        }), 503
+
+    if (
+        isinstance(username, str)
+        and isinstance(password, str)
+        and username == ADMIN_USERNAME
+        and check_password_hash(ADMIN_PASSWORD_HASH, password)
+    ):
+        session.clear()
+        session["is_admin"] = True
+        session.permanent = True
+
+        return jsonify({"ok": True})
+
+    return jsonify({
+        "error": "Invalid username or password."
+    }), 401
+
+
+@app.route("/api/logout", methods=["POST"])
+def admin_logout():
+    session.clear()
+    return jsonify({"ok": True})
 
 
 @app.route("/video_feed")

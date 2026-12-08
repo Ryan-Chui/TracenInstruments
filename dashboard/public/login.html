@@ -1,0 +1,130 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Admin Login</title>
+
+    <link rel="stylesheet"
+          href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css">
+
+    <link rel="stylesheet" href="custom.css">
+    <link rel="stylesheet"
+      href="https://use.fontawesome.com/releases/v5.11.2/css/all.css">
+
+    <script>
+        try {
+            document.documentElement.setAttribute(
+                "data-theme",
+                localStorage.getItem("theme") || "light"
+            );
+        } catch (e) {}
+    </script>
+</head>
+
+<body>
+
+<body class="admin-page">
+
+<header class="admin-header">
+    <a href="/" class="admin-brand">
+        <img src="/TracenInstrumentsLogo.png"
+             alt="Tracen Instruments Logo">
+        <span>Tracen Instruments</span>
+    </a>
+</header>
+
+<main class="login-container">
+
+    <a href="/" class="admin-back">
+        <i class="fas fa-arrow-left"></i>
+        Back to dashboard
+    </a>
+
+    <section class="admin-card">
+
+        <div class="text-center mb-4">
+            <i class="fas fa-shield-alt fa-3x mb-3"
+               style="color: var(--accent);"></i>
+
+            <h2>Admin Login</h2>
+
+            <p class="text-muted">
+                Authorized administrators only
+            </p>
+        </div>
+
+        <form id="loginForm">
+
+            <div class="form-group">
+                <label for="username">Username</label>
+
+                <input id="username"
+                       class="form-control"
+                       placeholder="Enter username"
+                       autocomplete="username"
+                       required>
+            </div>
+
+            <div class="form-group">
+                <label for="password">Password</label>
+
+                <input id="password"
+                       type="password"
+                       class="form-control"
+                       placeholder="Enter password"
+                       autocomplete="current-password"
+                       required>
+            </div>
+
+            <p id="message"
+               class="text-danger"
+               role="alert"></p>
+
+            <button type="submit"
+                    class="admin-action">
+                Sign In
+            </button>
+
+        </form>
+    </section>
+
+</main>
+
+<script>
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+
+    const message = document.getElementById("message");
+    message.textContent = "";
+
+    try {
+        const response = await fetch("/api/login", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                username: document.getElementById("username").value,
+                password: document.getElementById("password").value
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.error || "Login failed.");
+        }
+
+        window.location.href = "/users";
+
+    } catch (err) {
+        message.textContent = err.message;
+    }
+});
+</script>
+
+</body>
+</html>
