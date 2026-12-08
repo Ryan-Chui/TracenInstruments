@@ -29,9 +29,14 @@ from coded_dots import (
 from colored_stripes import (
     decode_color_stripes,
     generate_color_stripe_pattern,
+    normalize_with_reference,
+    reference_contrast_mask,
+    reference_frames,
 )
 from phase_shifting import (
+    correct_phase_nonlinearity,
     decode_three_step,
+    smooth_phase_coordinate,
     phase_to_projector_x,
     synthetic_phase_capture,
     three_step_patterns,
@@ -324,6 +329,7 @@ def create_hardware_devices(args, title, calibration=None):
         width=args.width,
         height=args.height,
         fps=args.fps,
+        exposure=getattr(args, "exposure", None),
         preview_file=getattr(args, "camera_preview_file", None),
         preview_roi=getattr(args, "camera_roi", None),
     )
@@ -626,21 +632,229 @@ def run_phase_hardware(args, calibration):
         projector.close()
 
 
+def clipped_fraction(frame, args, level=254):
+    """Fraction of the scan area where any channel has hit the sensor ceiling.
+
+    Measured inside the camera ROI when one is known, because the rest of the
+    frame is unlit room that would dilute the number the exposure search cares
+    about.
+    """
+    frame = np.asarray(frame)
+    roi = getattr(args, "camera_roi", None)
+    if roi is not None:
+        x, y, width, height = roi
+        frame = frame[y:y + height, x:x + width]
+    if not frame.size:
+        return 0.0
+    channel_max = frame.max(axis=2) if frame.ndim == 3 else frame
+    return float((channel_max >= level).mean())
+
+
+def capture_settled_frame(camera, args, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    frame = None
+    while frame is None and time.monotonic() < deadline:
+        frame = camera.get_frame()
+        wait_key(10)
+    return frame
+
+
+def adjust_exposure_for_highlights(projector, camera, args):
+    """Darken the camera until the bright reference frame stops clipping.
+
+    Structured light needs the brightest projected level to stay inside the
+    sensor's range: once a channel saturates, the phase it carried is gone, and
+    the decode has nothing to recover. Automatic exposure meters the whole
+    room, which here is mostly unlit, so it opens up until the projected
+    rectangle burns out -- on this rig that discarded most of the subject's
+    face. Candidates run bright to dark, so the first one that clears the
+    target is the brightest usable setting, which keeps the most signal in the
+    dark parts of the subject.
+    """
+    if args.no_auto_exposure or args.exposure is not None:
+        return None
+    if not hasattr(camera, "set_exposure"):
+        return None
+    white, _ = reference_frames(
+        (args.projector_height, args.projector_width),
+        args.phase_mean,
+        args.phase_amplitude,
+    )
+    projector.show(white)
+    wait_key(int(1000 * args.projector_settle) or 1)
+    frame = capture_settled_frame(camera, args)
+    if frame is None:
+        print("Exposure check skipped: the camera produced no frame.")
+        return None
+    before = clipped_fraction(frame, args)
+    print(
+        f"Exposure check: {100 * before:.1f}% of the scan area clips at automatic "
+        f"exposure (target is under {100 * args.exposure_clip_target:.1f}%)."
+    )
+    if before <= args.exposure_clip_target:
+        return None
+    for candidate in args.exposure_candidates:
+        if not camera.set_exposure(candidate):
+            print(f"Exposure {candidate:g} was rejected by the camera driver.")
+            continue
+        camera.settle()
+        frame = capture_settled_frame(camera, args)
+        if frame is None:
+            continue
+        clipped = clipped_fraction(frame, args)
+        print(f"  exposure {candidate:g}: {100 * clipped:.1f}% clipped.")
+        if clipped <= args.exposure_clip_target:
+            print(f"Using manual exposure {candidate:g}.")
+            return candidate
+    print(
+        "Exposure search did not reach the target. The scan will lose the "
+        "brightest surfaces; lower --exposure by hand, or dim the projector."
+    )
+    return getattr(camera, "exposure", None)
+
+
+def color_stripe_fine_periods(args):
+    """The fine stripe periods in use, longest first; empty when the pass is off.
+
+    Each period only has to land within half of the next one, so a chain of
+    them is far more forgiving than a single jump from the full-width coarse
+    phase. Going straight from 1280 to 128 asks the coarse decode to be right
+    to within +/-64 px, which a measured face scan could not do: whole patches
+    of the face and the wall came back one fringe out, as surfaces duplicated
+    about 220 mm apart.
+    """
+    periods = [int(p) for p in getattr(args, "color_stripe_fine_periods", []) or []]
+    periods = [p for p in periods if p > 0]
+    if not periods:
+        return []
+    periods = sorted(set(periods), reverse=True)
+    if periods[0] >= args.color_stripe_period:
+        raise RuntimeError(
+            f"--color-stripe-fine-periods ({periods[0]}) must all be smaller "
+            f"than --color-stripe-period ({args.color_stripe_period})."
+        )
+    return periods
+
+
+def build_color_stripe_patterns(args):
+    """The projector frames to capture, in order, as (name, image) pairs.
+
+    Depth comes from the projector column, so only X gets a fine pass; a fine Y
+    pass would cost a frame and barely move the reconstructed points.
+    """
+    shape = (args.projector_height, args.projector_width)
+    patterns = []
+    if not args.no_color_stripe_reference:
+        white, black = reference_frames(shape, args.phase_mean, args.phase_amplitude)
+        patterns += [("white", white), ("black", black)]
+    for axis in ("x", "y"):
+        patterns.append((
+            f"coarse_{axis}",
+            generate_color_stripe_pattern(
+                shape, args.color_stripe_period,
+                args.phase_mean, args.phase_amplitude, axis=axis,
+            ),
+        ))
+    for period in color_stripe_fine_periods(args):
+        patterns.append((
+            f"fine_x_{period}",
+            generate_color_stripe_pattern(
+                shape, period, args.phase_mean, args.phase_amplitude, axis="x",
+            ),
+        ))
+    return patterns
+
+
+def decode_color_stripe_frames(frames, args):
+    """Projector coordinates and a validity mask from the captured stripe frames.
+
+    ``frames`` maps the names in :func:`build_color_stripe_patterns` to camera
+    images. With the bright/dark reference pair, each stripe frame is rescaled
+    per pixel and channel before decoding, which removes the channel imbalance
+    the three-step formula would otherwise read as phase. With a fine pass, the
+    coarse decode only has to pick the right fine fringe, so projector X no
+    longer carries the full-period phase error into depth.
+
+    Returns the projector X and Y coordinates, the joint validity mask, and a
+    per-stage mask dictionary, which says which pattern a sparse decode came
+    from rather than only that one did.
+    """
+    coarse_period = args.color_stripe_period
+    fine_periods = color_stripe_fine_periods(args)
+    use_reference = not args.no_color_stripe_reference
+    contrast = None
+
+    def prepare(name):
+        nonlocal contrast
+        image = frames[name]
+        if not use_reference:
+            return image, True
+        if contrast is None:
+            contrast = reference_contrast_mask(
+                frames["white"], frames["black"], args.color_stripe_min_span,
+            )
+        scaled = normalize_with_reference(
+            image, frames["white"], frames["black"],
+            args.phase_mean, args.phase_amplitude,
+        )
+        return debayer_blur(scaled, args.color_stripe_channel_blur), False
+
+    image_x, normalize_x = prepare("coarse_x")
+    coarse_x, mask_x = decode_color_stripes(
+        image_x, coarse_period, args.modulation_threshold,
+        normalize_channels=normalize_x,
+    )
+    # The vertical pattern spans only part of its cycle, so percentile
+    # normalization would distort it; the reference pair does not.
+    image_y, _ = prepare("coarse_y")
+    projector_y, mask_y = decode_color_stripes(
+        image_y, coarse_period, args.modulation_threshold,
+        normalize_channels=False,
+    )
+
+    coverage = {"coarse x": mask_x, "coarse y": mask_y}
+    projector_x, mask = coarse_x, mask_x & mask_y
+    if fine_periods:
+        # Only the fringe number comes from the guide, so smoothing it costs no
+        # precision while making a wrong fringe much less likely.
+        guide = smooth_phase_coordinate(
+            coarse_x, coarse_period,
+            mask_x & (contrast if contrast is not None else mask_x),
+            args.color_stripe_coarse_smoothing,
+        )
+        guide_period = coarse_period
+        for period in fine_periods:
+            # The fine pattern repeats many times across the frame, so without
+            # the reference pair its per-channel percentiles are meaningful.
+            image_fine, normalize_fine = prepare(f"fine_x_{period}")
+            fine_x, mask_fine = decode_color_stripes(
+                image_fine, period, args.modulation_threshold,
+                normalize_channels=normalize_fine,
+            )
+            fine_x = correct_phase_nonlinearity(
+                fine_x, period,
+                mask_fine & (contrast if contrast is not None else mask_fine),
+                args.color_stripe_phase_harmonics,
+            )
+            projector_x = unwrap_phase_coordinate(
+                guide / guide_period * 2 * np.pi,
+                fine_x / period * 2 * np.pi,
+                guide_period,
+                period,
+            )
+            mask = mask & mask_fine
+            coverage[f"fine x {period}"] = mask_fine
+            guide, guide_period = projector_x, coarse_period
+    if contrast is not None:
+        mask = mask & contrast
+        coverage["reference contrast"] = contrast
+    coverage["both axes"] = mask
+    return projector_x, projector_y, mask, coverage
+
+
 def run_color_stripes_hardware(args, calibration):
-    pattern_x = generate_color_stripe_pattern(
-        (args.projector_height, args.projector_width),
-        args.color_stripe_period,
-        args.phase_mean,
-        args.phase_amplitude,
-        axis="x",
-    )
-    pattern_y = generate_color_stripe_pattern(
-        (args.projector_height, args.projector_width),
-        args.color_stripe_period,
-        args.phase_mean,
-        args.phase_amplitude,
-        axis="y",
-    )
+    patterns = build_color_stripe_patterns(args)
+    fine_periods = color_stripe_fine_periods(args)
     projector, camera = create_hardware_devices(args, "Color stripes", calibration)
     camera_stopped = False
     try:
@@ -659,32 +873,34 @@ def run_color_stripes_hardware(args, calibration):
                 f"x={x}, y={y}, width={width}, height={height} "
                 f"({roi_percent:.1f}% of {args.width}x{args.height} frame)."
             )
-        captures = capture_color_frames(
-            projector, camera, [pattern_x, pattern_y], args
+        adjust_exposure_for_highlights(projector, camera, args)
+        print(
+            f"Color-stripe capture: {len(patterns)} frames "
+            f"({', '.join(name for name, _ in patterns)}); coarse period "
+            f"{args.color_stripe_period} px, fine periods "
+            f"{' -> '.join(str(p) for p in fine_periods) if fine_periods else 'off'}."
         )
+        captures = capture_color_frames(
+            projector, camera, [pattern for _, pattern in patterns], args
+        )
+        frames = {name: capture for (name, _), capture in zip(patterns, captures)}
 
         capture_dir = Path(args.output).parent
         capture_dir.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(capture_dir / "color_stripes_x_camera.png"), captures[0])
-        cv2.imwrite(str(capture_dir / "color_stripes_y_camera.png"), captures[1])
-        cv2.imwrite(str(capture_dir / "color_stripes_x_pattern.png"), pattern_x)
-        cv2.imwrite(str(capture_dir / "color_stripes_y_pattern.png"), pattern_y)
-        projector_x, mask_x = decode_color_stripes(
-            captures[0], args.color_stripe_period, args.modulation_threshold
+        for (name, pattern), capture in zip(patterns, captures):
+            cv2.imwrite(str(capture_dir / f"color_stripes_{name}_camera.png"), capture)
+            cv2.imwrite(str(capture_dir / f"color_stripes_{name}_pattern.png"), pattern)
+        projector_x, projector_y, decoded, coverage = decode_color_stripe_frames(
+            frames, args
         )
-        projector_y, mask_y = decode_color_stripes(
-            captures[1],
-            args.color_stripe_period,
-            args.modulation_threshold,
-            normalize_channels=False,
-        )
-        decoded = mask_x & mask_y
         decoded_count = int(decoded.sum())
         print(
             "Color-stripe decode coverage: "
-            f"x={int(mask_x.sum()):,}/{mask_x.size:,}, "
-            f"y={int(mask_y.sum()):,}/{mask_y.size:,}, "
-            f"both={decoded_count:,}/{decoded.size:,} camera pixels."
+            + ", ".join(
+                f"{label} {int(mask.sum()):,}/{mask.size:,}"
+                for label, mask in coverage.items()
+            )
+            + " camera pixels."
         )
         valid = decoded & projector_coordinate_mask(
             projector_x,
@@ -760,7 +976,10 @@ def run_color_stripes_hardware(args, calibration):
             f"{points[2, valid].max():.3f} m"
         )
         print(f"Point cloud written to {output_path}")
-        print("Two-shot RGB color-stripe reconstruction completed.")
+        print(
+            f"RGB color-stripe reconstruction completed from "
+            f"{len(patterns)} projected frames."
+        )
         if args.projector_finished_file:
             camera.stop_cam(preserve_projector=True)
             camera_stopped = True
@@ -1125,18 +1344,118 @@ def filter_local_depth_outliers(points, cam_pts, valid, args):
     return valid & keep
 
 
+def debayer_blur(image, sigma):
+    """Blur each colour channel horizontally, to undo demosaic crosstalk.
+
+    A colour camera samples red and blue on alternate photosites and fills in
+    the gaps by interpolation. Colour stripes put the whole signal in colour
+    at a spatial frequency that sampling cannot carry, so the interpolation
+    guesses, and it guesses differently on even and odd columns. On this rig
+    that showed up as a 3.2 px phase difference between adjacent columns --
+    a deterministic error, not noise: it did not shrink as the stripes got
+    brighter, and it was absent across rows, which the stripes run along.
+
+    Blurring below the sampling grid removes it. A symmetric blur cannot
+    shift the phase of a sinusoid, and all three channels get the same one,
+    so the three-step solve is untouched; at the default sigma a 128 px
+    stripe loses under 1% of its amplitude. Measured on a face scan, this
+    cut neighbouring-pixel phase disagreement from 2.80 px to 0.86 px and
+    wall flatness from 13.5 mm to 7.7 mm RMS.
+    """
+    if sigma <= 0:
+        return image
+    return cv2.GaussianBlur(image, (0, 0), sigmaX=sigma, sigmaY=1e-6)
+
+
+def foreground_depth_center(depths, band, min_fraction):
+    """Depth of the nearest surface that holds enough points to be the subject.
+
+    A scan of a person in a room sees at least two surfaces: the subject, and
+    the wall behind them. The wall is usually the larger of the two, so the
+    median depth lands on the wall -- on a measured scan it sat 936 mm behind
+    the face, far enough that a band around it dropped all but 2% of the face.
+
+    The nearest surface is found as a peak in the depth histogram rather than
+    by walking a window inwards from the closest points. A window wide enough
+    to cover a face is also wide enough to touch the wall behind it, and once
+    it does, the larger surface drags it the rest of the way: on this rig the
+    face sat 200 mm in front of the wall and a 200 mm window slid onto the
+    wall every time. A peak cannot slide, because the valley between the two
+    surfaces keeps it where it is.
+    """
+    depths = np.asarray(depths, dtype=np.float64)
+    low, high = float(depths.min()), float(depths.max())
+    if high - low < 1e-6:
+        return float(np.median(depths))
+
+    width = max(band / 20.0, 1e-4)
+    edges = np.arange(low, high + width, width)
+    if len(edges) < 4:
+        return float(np.median(depths))
+    counts, _ = np.histogram(depths, bins=edges)
+    # np.convolve(mode="same") returns the longer of its two inputs, so a
+    # kernel wider than the histogram would hand back more bins than exist.
+    smoothing = max(min(int(round(band / (4.0 * width))), (len(counts) - 1) // 2), 1)
+    kernel = np.ones(2 * smoothing + 1) / (2 * smoothing + 1)
+    density = np.convolve(counts.astype(np.float64), kernel, mode="same")
+    centres = (edges[:-1] + edges[1:]) / 2.0
+
+    reach = max(int(round(band / width)), 1)
+    for index in range(len(density)):
+        if density[index] <= 0:
+            continue
+        left = density[index - 1] if index else -1.0
+        right = density[index + 1] if index + 1 < len(density) else -1.0
+        if density[index] < left or density[index] < right:
+            continue
+        low_edge = _mode_edge(density, index, -1, reach)
+        high_edge = _mode_edge(density, index, +1, reach)
+        inside = (depths >= edges[low_edge]) & (depths <= edges[high_edge + 1])
+        if inside.mean() >= min_fraction:
+            return float(centres[index])
+    return float(np.median(depths))
+
+
+def _mode_edge(density, peak, direction, reach):
+    """Last bin belonging to the peak at ``peak``, walking in ``direction``.
+
+    The walk stops at the valley where the density turns upwards again, so a
+    small bump in front of a large surface is measured on its own instead of
+    borrowing the surface's points: on this rig a sparse near-field peak at
+    0.91 m sat close enough to a face at 1.05 m that a plain window around it
+    collected the face as well and passed for the subject.
+    """
+    floor = density[peak]
+    edge = peak
+    for step in range(1, reach + 1):
+        index = peak + direction * step
+        if index < 0 or index >= len(density):
+            break
+        if density[index] > floor + 0.1 * density[peak]:
+            break
+        floor = min(floor, density[index])
+        edge = index
+    return min(edge, peak) if direction < 0 else max(edge, peak)
+
+
 def filter_depth_band(points, valid, args, label):
     if args.depth_band_tolerance <= 0 or valid.sum() < 20:
         return valid
     depths = points[2, valid]
-    center = float(np.median(depths))
-    spread = float(np.median(np.abs(depths - center)))
+    if args.depth_band_anchor == "median":
+        center = float(np.median(depths))
+    else:
+        center = foreground_depth_center(
+            depths, args.depth_band_tolerance, args.depth_band_min_fraction
+        )
+    spread = float(np.median(np.abs(depths[np.abs(depths - center) <= args.depth_band_tolerance] - center)))
     adaptive_band = min(spread * 4.0, MAX_ADAPTIVE_DEPTH_BAND)
     allowed = max(args.depth_band_tolerance, adaptive_band)
     keep = np.abs(points[2] - center) <= allowed
     print(
         f"Limited {label} Z depth around {center:.3f} m "
-        f"to +/-{allowed:.3f} m."
+        f"to +/-{allowed:.3f} m ({args.depth_band_anchor} anchor; "
+        f"ROI median {float(np.median(depths)):.3f} m)."
     )
     return valid & keep
 
@@ -1391,6 +1710,106 @@ def parse_args():
         type=int,
         default=1280,
         help="Projector pixels per RGB stripe cycle for both axes (default: 1280).",
+    )
+    parser.add_argument(
+        "--color-stripe-fine-periods",
+        type=int,
+        nargs="*",
+        default=[320, 128],
+        help="Projector pixels per fine RGB stripe cycle, longest first; each "
+             "is unwrapped against the one before it, costing one frame each "
+             "(default: 320 128). Pass none to disable the fine pass. A single "
+             "short period asks too much of the coarse decode and duplicates "
+             "surfaces a fringe apart.",
+    )
+    parser.add_argument(
+        "--no-color-stripe-reference",
+        action="store_true",
+        help="Skip the bright/dark reference frames and normalize the horizontal "
+             "stripes from image percentiles instead. Faster by two frames, but "
+             "the percentiles are biased wherever the projector lights only part "
+             "of the frame, which shows up as depth smear.",
+    )
+    parser.add_argument(
+        "--depth-band-anchor",
+        choices=("foreground", "median"),
+        default="foreground",
+        help="Where to centre the Z band: on the nearest surface big enough to "
+             "be the subject (default), or on the median depth, which lands on "
+             "the background whenever it fills more of the scan than the subject.",
+    )
+    parser.add_argument(
+        "--depth-band-min-fraction",
+        type=float,
+        default=0.10,
+        help="Smallest share of points a surface must hold to be taken for the "
+             "subject by --depth-band-anchor foreground (default: 0.10).",
+    )
+    parser.add_argument(
+        "--color-stripe-phase-harmonics",
+        type=int,
+        default=8,
+        help="How many harmonics of the repeating projector-nonlinearity phase "
+             "error to remove (default: 8; 0 disables). It is estimated from "
+             "the scan itself and skipped where the surface spans too few "
+             "fringes to tell the projector apart from the scene.",
+    )
+    parser.add_argument(
+        "--color-stripe-coarse-smoothing",
+        type=float,
+        default=8.0,
+        help="Gaussian sigma, in camera pixels, for smoothing the coarse phase "
+             "before it picks the fine fringe (default: 8; 0 disables). Only "
+             "the fringe number comes from the coarse phase, so this costs no "
+             "depth precision.",
+    )
+    parser.add_argument(
+        "--color-stripe-min-span",
+        type=float,
+        default=24.0,
+        help="Smallest bright/dark reference gap to accept, in camera counts "
+             "(default: 24). Below this the gap is mostly sensor noise and "
+             "dividing by it turns that noise into depth error.",
+    )
+    parser.add_argument(
+        "--color-stripe-channel-blur",
+        type=float,
+        default=1.5,
+        help="Horizontal blur applied to each colour channel before decoding, "
+             "in camera pixels (default: 1.5, 0 disables). This removes the "
+             "demosaic crosstalk a colour camera introduces when the stripes "
+             "carry colour detail finer than its sampling grid.",
+    )
+    parser.add_argument(
+        "--exposure",
+        type=float,
+        default=None,
+        help="Fixed manual camera exposure, disabling the automatic search. "
+             "Lower is darker. Note the value in the calibration guide suits "
+             "calibration only, where projected dots must not wash out; it is "
+             "too dark for scanning a face.",
+    )
+    parser.add_argument(
+        "--no-auto-exposure",
+        action="store_true",
+        help="Do not adjust exposure before a color-stripe scan, even if the "
+             "bright reference frame is clipping.",
+    )
+    parser.add_argument(
+        "--exposure-clip-target",
+        type=float,
+        default=0.02,
+        help="Largest clipped fraction of the scan area the exposure search "
+             "will accept (default: 0.02).",
+    )
+    parser.add_argument(
+        "--exposure-candidates",
+        type=float,
+        nargs="+",
+        default=[-3.0, -4.0, -5.0, -6.0, -7.0, -8.0],
+        help="Manual exposures the search tries, brightest first; it stops at "
+             "the first that clears --exposure-clip-target, so the result is "
+             "the brightest setting that does not clip.",
     )
     parser.add_argument("--modulation-threshold", type=float, default=0.15)
     parser.add_argument(

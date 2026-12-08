@@ -84,7 +84,12 @@ desktop. The default 1920 is correct when the primary display is 1920 pixels
 wide. Keep the projector's active input/display resolution at 1280x720.
 
 If the ELP requires manual exposure, use the same value for both calibration
-steps and scanning. Otherwise omit `--exposure` to use automatic exposure.
+steps. Otherwise omit `--exposure` to use automatic exposure.
+
+Do not carry this exposure over to scanning. It is chosen so the projected
+calibration dots do not wash out, which is darker than a face scan wants; the
+scan harness picks its own exposure, the brightest that does not clip. See the
+exposure notes in [../README.md](../README.md).
 
 ```powershell
 python .\calibration\2-calibrate_projcam.py `

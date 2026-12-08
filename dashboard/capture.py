@@ -67,7 +67,8 @@ CAMERA = 0 # the scanner camera's index
 SCANNING_DIR = Path(__file__).resolve().parent.parent / "scanning"
 HARNESS = SCANNING_DIR / "structured_light_harness.py"
 CAPTURE_DIR = DATA_DIR / "last_capture" # the harness's .ply and camera images, replaced every scan
-SCAN_TIMEOUT = 120 # s; one scan takes ~5 s
+SCAN_TIMEOUT = 120 # s; one scan takes ~12 s: six projected frames, each held
+                   # --projector-settle seconds
 MAX_POINTS = 150_000 # random subset of bigger clouds: plenty for the face crop, much faster
 
 PLACEHOLDER_DATA = Path(os.environ.get("PLACEHOLDER_DATA", FACEID_CODE / "data" / "synth_v1"))

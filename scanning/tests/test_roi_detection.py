@@ -608,7 +608,11 @@ class RoiDetectionTests(unittest.TestCase):
         depths = np.linspace(1.0, 2.0, 101)
         points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
         valid = np.ones(len(depths), dtype=bool)
-        args = SimpleNamespace(depth_band_tolerance=0.10)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.10,
+            depth_band_anchor="median",
+            depth_band_min_fraction=0.10,
+        )
 
         filtered = harness.filter_depth_band(points, valid, args, "test")
 
@@ -618,6 +622,124 @@ class RoiDetectionTests(unittest.TestCase):
         self.assertLessEqual(
             np.max(np.abs(depths[filtered] - 1.5)), 0.30
         )
+
+    def test_depth_band_follows_the_subject_not_the_larger_wall(self):
+        """The measured failure: a wall filling most of the scan hid the face."""
+        face = np.random.default_rng(0).normal(0.96, 0.04, 8000)
+        wall = np.random.default_rng(1).normal(1.90, 0.02, 38000)
+        depths = np.concatenate([face, wall])
+        points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
+        valid = np.ones(len(depths), dtype=bool)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.30,
+            depth_band_anchor="foreground",
+            depth_band_min_fraction=0.10,
+        )
+
+        filtered = harness.filter_depth_band(points, valid, args, "test")
+
+        kept_face = filtered[: len(face)].mean()
+        kept_wall = filtered[len(face) :].mean()
+        self.assertGreater(kept_face, 0.95)
+        self.assertLess(kept_wall, 0.01)
+
+    def test_median_anchor_is_the_behaviour_that_lost_the_face(self):
+        face = np.random.default_rng(0).normal(0.96, 0.04, 8000)
+        wall = np.random.default_rng(1).normal(1.90, 0.02, 38000)
+        depths = np.concatenate([face, wall])
+        points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
+        valid = np.ones(len(depths), dtype=bool)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.30,
+            depth_band_anchor="median",
+            depth_band_min_fraction=0.10,
+        )
+
+        filtered = harness.filter_depth_band(points, valid, args, "test")
+
+        self.assertLess(filtered[: len(face)].mean(), 0.05)
+
+    def test_foreground_anchor_ignores_sparse_near_field_noise(self):
+        noise = np.linspace(0.30, 0.60, 120)          # under min_fraction
+        subject = np.random.default_rng(2).normal(1.20, 0.03, 9000)
+        depths = np.concatenate([noise, subject])
+        points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
+        valid = np.ones(len(depths), dtype=bool)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.20,
+            depth_band_anchor="foreground",
+            depth_band_min_fraction=0.10,
+        )
+
+        filtered = harness.filter_depth_band(points, valid, args, "test")
+
+        self.assertGreater(filtered[len(noise) :].mean(), 0.95)
+        self.assertLess(filtered[: len(noise)].mean(), 0.05)
+
+    def test_foreground_anchor_leaves_a_single_surface_alone(self):
+        depths = np.random.default_rng(3).normal(0.60, 0.01, 5000)
+        points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
+        valid = np.ones(len(depths), dtype=bool)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.20,
+            depth_band_anchor="foreground",
+            depth_band_min_fraction=0.10,
+        )
+
+        filtered = harness.filter_depth_band(points, valid, args, "test")
+
+        self.assertGreater(filtered.mean(), 0.99)
+
+    def test_foreground_anchor_holds_when_the_gap_is_no_wider_than_the_band(self):
+        """The measured geometry: face 200 mm in front of a wall twice its size.
+
+        A window wide enough to cover the face also reaches the wall, so an
+        anchor that walks the window inwards is dragged the rest of the way by
+        the wall's larger mass. On the rig this put the band at 1.43 m with the
+        face at 1.05 m.
+        """
+        face = np.random.default_rng(4).normal(1.05, 0.03, 6000)
+        wall = np.random.default_rng(5).normal(1.35, 0.07, 21000)
+        depths = np.concatenate([face, wall])
+        points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
+        valid = np.ones(len(depths), dtype=bool)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.20,
+            depth_band_anchor="foreground",
+            depth_band_min_fraction=0.10,
+        )
+
+        filtered = harness.filter_depth_band(points, valid, args, "test")
+
+        self.assertGreater(filtered[: len(face)].mean(), 0.95)
+        self.assertLess(filtered[len(face) :].mean(), 0.60)
+
+    def test_foreground_anchor_rejects_a_bump_that_borrows_the_subject(self):
+        """A bump too small to be the subject, close enough to lean on it.
+
+        6% of the points sit 140 mm in front of the face -- on their own they
+        are under min_fraction, but a band around them also covers the face,
+        so counting everything the band reaches accepts them. The anchor has
+        to weigh the bump by its own points.
+        """
+        rng = np.random.default_rng(6)
+        bump = rng.normal(0.91, 0.02, 700)
+        face = rng.normal(1.05, 0.03, 6000)
+        wall = rng.normal(1.35, 0.07, 5000)
+        depths = np.concatenate([bump, face, wall])
+        points = np.vstack((np.zeros_like(depths), np.zeros_like(depths), depths))
+        valid = np.ones(len(depths), dtype=bool)
+        args = SimpleNamespace(
+            depth_band_tolerance=0.20,
+            depth_band_anchor="foreground",
+            depth_band_min_fraction=0.10,
+        )
+
+        centre = harness.foreground_depth_center(depths, 0.20, 0.10)
+
+        self.assertAlmostEqual(centre, 1.05, delta=0.05)
+        filtered = harness.filter_depth_band(points, valid, args, "test")
+        self.assertGreater(filtered[len(bump) : len(bump) + len(face)].mean(), 0.95)
 
 
 if __name__ == "__main__":
